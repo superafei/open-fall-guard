@@ -142,6 +142,9 @@ Resources:
   EventsBucket:
     Type: AWS::S3::Bucket
     Properties:
+      # Deterministic BucketName breaks the CloudFormation circular dependency
+      # between EventsBucket's SAM S3 notification trigger and Lambda IAM/env refs.
+      BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -149,7 +152,7 @@ Resources:
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true
-        IgnorePublicBuckets: true
+        IgnorePublicAcls: true
         RestrictPublicBuckets: true
       LifecycleConfiguration:
         Rules:
@@ -212,7 +215,7 @@ Resources:
       Environment:
         Variables:
           EVENTS_TABLE: !Ref EventsTable
-          EVENTS_BUCKET: !Ref EventsBucket
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           PRESIGNED_URL_TTL_SECONDS: "900"
           TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
           TELEGRAM_CHAT_ID: !Ref TelegramChatId
@@ -221,12 +224,12 @@ Resources:
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
         - S3ReadPolicy:
-            BucketName: !Ref EventsBucket
+            BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
         - Statement:
             - Effect: Allow
               Action:
                 - s3:PutObject
-              Resource: !Sub "${EventsBucket.Arn}/artifacts/reference_images/false-positives/*"
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/reference_images/false-positives/*"
       Events:
         GetAckPage:
           Type: HttpApi
@@ -249,7 +252,7 @@ Resources:
       Environment:
         Variables:
           DEVICES_TABLE: !Ref DevicesTable
-          EVENTS_BUCKET: !Ref EventsBucket
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
           HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
           HEARTBEAT_TIMEOUT_MINUTES: !Ref HeartbeatTimeoutMinutes
@@ -266,7 +269,7 @@ Resources:
             - Effect: Allow
               Action:
                 - s3:GetObject
-              Resource: !Sub "${EventsBucket.Arn}/artifacts/templates/*"
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
       Events:
         PostHeartbeat:
           Type: HttpApi
@@ -296,7 +299,7 @@ Resources:
       Environment:
         Variables:
           EVENTS_TABLE: !Ref EventsTable
-          EVENTS_BUCKET: !Ref EventsBucket
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
           VOICE_PROVIDER: !Ref VoiceProvider
@@ -322,7 +325,7 @@ Resources:
             - Effect: Allow
               Action:
                 - s3:GetObject
-              Resource: !Sub "${EventsBucket.Arn}/artifacts/templates/*"
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
 
   EscalationStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -388,12 +391,12 @@ Resources:
           WEBHOOK_URL: !Ref WebhookUrl
       Policies:
         - S3ReadPolicy:
-            BucketName: !Ref EventsBucket
+            BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
         - Statement:
             - Effect: Allow
               Action:
                 - s3:DeleteObject
-              Resource: !Sub "${EventsBucket.Arn}/events/*"
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/events/*"
             - Effect: Allow
               Action:
                 - bedrock:InvokeModel
