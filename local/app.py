@@ -1,6 +1,7 @@
 from collections import deque
 import logging
 import os
+from pathlib import Path
 import re
 import time
 import urllib.error
@@ -12,7 +13,45 @@ MAX_BURST_FRAMES = 5
 BUFFER_CAPTURE_INTERVAL_SECONDS = 0.5
 
 
-def load_config() -> dict:
+def load_dotenv_file(dotenv_path=None) -> int:
+    """Load KEY=VALUE pairs from a .env file without overriding existing environment variables."""
+    candidates = []
+    if dotenv_path is not None:
+        candidates.append(Path(dotenv_path))
+    else:
+        candidates.append(Path(__file__).resolve().parent / ".env")
+        cwd_env = Path.cwd() / ".env"
+        if cwd_env != candidates[0]:
+            candidates.append(cwd_env)
+
+    target = next((p for p in candidates if p.is_file()), None)
+    if target is None:
+        return 0
+
+    loaded = 0
+    for raw_line in target.read_text(encoding="utf-8-sig").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if not key:
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key not in os.environ:
+            os.environ[key] = value
+            loaded += 1
+    return loaded
+
+
+def load_config(dotenv_path=None) -> dict:
+    load_dotenv_file(dotenv_path=dotenv_path)
     return {
         "rtsp_url": os.environ.get("RTSP_URL", "0"),
         "s3_bucket": os.environ.get("S3_BUCKET", "").strip(),

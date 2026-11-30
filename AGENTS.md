@@ -65,8 +65,10 @@ open-fall-guard/
 │   └── reference_images/           # shared/, <device_id>/, false-positives/<device_id>/
 ├── scripts/
 │   └── sync_artifacts.sh           # One-command sync of artifacts/ to S3
-├── local/                          # Runs on the home box (Raspberry Pi / N100), Docker
-│   ├── app.py                      # RTSP + YOLO screening, 3-frame burst upload, heartbeat pinger
+├── local/                          # Runs on the home box (Windows / macOS / Linux; native Python or Docker)
+│   ├── app.py                      # Auto-loads .env, RTSP + YOLO screening, 3-frame burst upload, heartbeat pinger
+│   ├── start.bat                   # One-click Windows launcher (.venv + deps + app.py)
+│   ├── start.sh                    # One-click macOS/Linux launcher (.venv + deps + app.py)
 │   ├── .env.example
 │   ├── Dockerfile
 │   └── requirements.txt

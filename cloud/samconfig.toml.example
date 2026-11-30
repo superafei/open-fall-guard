@@ -11,14 +11,17 @@ confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
 resolve_s3 = true
 
-# Only AlertEmail is required. Add any optional parameters below on the same line:
-#   TelegramBotToken="..." TelegramChatId="..." WeeklyDigestTemplate="warm_family"
-#   HeartbeatApiKey="change-me-to-24-char-random-secret"
-#   EmergencyPhoneNumber="+19025551234" VoiceOriginationNumber="+19025550100"
-#   BackupEmergencyPhoneNumber="+19025555678"
-#   PushoverAppToken="..." PushoverUserKey="..."
-#   WebhookUrl="https://..."
+# Only AlertEmail is required. Add any optional parameters as extra items in the list below, e.g.:
+#   "TelegramBotToken=123456:ABC...",
+#   "TelegramChatId=-1001234567890",
+#   "HeartbeatApiKey=change-me-to-24-char-random-secret",
+#   "EmergencyPhoneNumber=+19025551234",
+#   "VoiceOriginationNumber=+19025550100",
+#   "BackupEmergencyPhoneNumber=+19025555678",
+#   "PushoverAppToken=...",
+#   "PushoverUserKey=...",
+#   "WebhookUrl=https://..."
 parameter_overrides = [
-  "AlertEmail=\"you@example.com\"",
-  "WeeklyDigestTemplate=\"concise\""
+  "AlertEmail=you@example.com",
+  "WeeklyDigestTemplate=concise",
 ]

@@ -22,13 +22,15 @@ It also includes an optional **offline heartbeat monitor** (alerts if the home b
 ## How it works
 
 ```text
- Your camera (Tapo / Reolink, internet blocked at the router)
+ Your camera (Tapo / Reolink, outbound video/RTSP blocked at the router)
         |  video over your home network
         v
- Home box (Raspberry Pi 5 / mini PC, runs one Docker container)
+ Home box (used laptop / mini PC — Windows, macOS, or Linux)
         |-- every 15 min (optional) --> heartbeat ping (alerts if silent > 60 min)
         |
-        |  only when "someone may be on the floor" for 3+ seconds
+        |  when "someone may be on the floor" for 3+ seconds
+        |  (kept intentionally loose locally so the cloud AI makes the final call,
+        |   balancing missed falls vs. false alarms)
         v   uploads a 3-photo burst (1.5s apart)
  AWS (serverless, you pay only when something happens)
    |
@@ -44,16 +46,16 @@ It also includes an optional **offline heartbeat monitor** (alerts if the home b
    +-- Every Sunday --> Weekly health digest (choose from 3 templates or customize in artifacts/)
 ```
 
-Why a button instead of "opened the email = confirmed"? Apple Mail, Gmail and Outlook **automatically open links and images** to scan them. If opening the link cancelled the call, an email robot could silently cancel a real emergency. So only an actual button press counts—and pressing it after the primary alert also cancels the backup contact call.
+Why require an explicit confirmation button click instead of "opened the email = confirmed"? Apple Mail, Gmail and Outlook **automatically open links and images** to scan them. If opening the link cancelled the call, an email robot could silently cancel a real emergency. So only an actual button press counts—and pressing it after the primary alert also cancels the backup contact call.
 
 ## What you need
 
 | Item | Notes |
 |---|---|
 | A home camera with **RTSP** support | Tapo / Reolink are popular and cheap. Enable RTSP in the camera app and note the camera's local IP address. |
-| An always-on **home box** | Raspberry Pi 5 or a small N100 mini PC. |
+| An always-on **home box** | A spare/used laptop (Windows / macOS) or a small N100 mini PC (Linux). |
 | An **AWS account** | You will create a low-privilege IAM user (see below). |
-| **Docker** on the home box | Or Python 3.11 if you prefer not to use Docker. |
+| **Python 3.11+** or **Docker** on the home box | One-click native Python scripts are lighter for old laptops; Docker works great on Linux mini PCs. |
 | **AWS CLI** and **AWS SAM CLI** on your laptop | SAM CLI deploys the cloud stack for you. |
 
 ### Install the tools on your laptop (one time)
@@ -83,7 +85,7 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 ### Step 1. Turn on the AI model
 
-In the AWS console, switch to region **Canada (Central) `ca-central-1`**, open **Amazon Bedrock → Model access**, and enable **Amazon Nova Lite**.
+In the AWS console, switch to the nearest AWS region or your preferred region — for example, **Canada (Central) `ca-central-1`** — open **Amazon Bedrock → Model access**, and enable **Amazon Nova Lite**.
 
 ### Step 2. Deploy the cloud part (zero interactive wizard!)
 
@@ -135,7 +137,25 @@ In the AWS console:
 2. Attach the policy whose ARN is `HomeDevicePutOnlyPolicyArn` (upload-only on `events/*`).
 3. Create an access key for that user.
 
-### Step 4. Start the home box
+### Step 4. Start the home box (Windows / macOS / Linux)
+
+First copy `local/.env.example` to `local/.env` and fill in the 6 required lines (`local/app.py` automatically loads `.env` from the same folder):
+
+#### Option A: One-click native Python (recommended for used Windows / Mac laptops — no Docker needed)
+
+- **Windows (PowerShell or double-click)**:
+  1. Copy `local\.env.example` to `local\.env` (`copy .env.example .env`) and fill in the 6 required lines in Notepad.
+  2. Double-click **`local\start.bat`** (or run `cd local && start.bat`). It automatically creates `.venv`, installs dependencies, and starts watching.
+- **macOS / Linux**:
+  ```bash
+  cd local
+  cp .env.example .env
+  # Edit local/.env and fill in the 6 required lines
+  ./start.sh
+  ```
+  > On macOS, run `caffeinate -s ./start.sh` to keep the Mac awake while monitoring.
+
+#### Option B: Docker (great for Linux mini PCs; also works with Windows / macOS Docker Desktop)
 
 ```bash
 cd local
@@ -145,7 +165,9 @@ docker build -t openfallguard-local .
 docker run -d --restart unless-stopped --env-file .env openfallguard-local
 ```
 
-Prefer no Docker? `cd local && pip install -r requirements.txt && python3 app.py`.
+> **Tips for running 24/7 on a spare laptop**:
+> - Disable automatic sleep and set **lid-close action to "Do nothing"** in power settings so monitoring never pauses.
+> - To test with a built-in laptop webcam (`RTSP_URL=0`), use **Option A (native Python)** on Windows/macOS since Docker Desktop cannot pass through the host webcam. Network RTSP cameras work with both options.
 
 ### Step 5. Customize templates & AI reference photos (`artifacts/`)
 
@@ -158,9 +180,14 @@ All user-editable templates and AI reference images live in one folder — [`art
 
 Sync changes to the cloud in one command (**takes effect immediately, no redeploy needed**):
 
-```bash
-./scripts/sync_artifacts.sh <EventsBucketName>
-```
+- **macOS / Linux**:
+  ```bash
+  ./scripts/sync_artifacts.sh <EventsBucketName>
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  aws s3 sync artifacts s3://<EventsBucketName>/artifacts --region ca-central-1 --exclude "README.md" --exclude "reference_images/README.md"
+  ```
 
 ### Step 6. Test it
 
@@ -172,7 +199,7 @@ Within a few seconds you should receive an alert (Telegram / Email / Webhook) or
 
 ## Privacy
 
-- Photos are only captured when something *might* be wrong, never streamed to the cloud.
+- Snapshots are only captured and uploaded when the local YOLO model flags a possible fall — video is never streamed to the cloud.
 - Photos judged not to be a fall are **deleted right away** (all frames in the burst); event snapshots auto-delete after 24 hours.
 - Confirmed false-positive photos are **only** saved to your private `artifacts/reference_images/false-positives/` folder when you explicitly click **False Positive** on the confirmation page (and you can delete them anytime).
 - Region defaults to `ca-central-1` (Montreal) for Canadian data residency.
@@ -180,11 +207,10 @@ Within a few seconds you should receive an alert (Telegram / Email / Webhook) or
 
 ## Known limitations
 
-- Initial screening looks at a person's bounding-box shape ("looks flat"), so unusual camera angles or furniture blocking the view can cause misses.
 - If the home internet or power goes out, fall photos cannot reach the cloud (the optional offline heartbeat monitor alerts you after 60 minutes of silence).
 - This has not replaced real-world testing: try it in your own home before relying on it.
 
-## For developers
+## For developers and AI agents
 
 ```bash
 python3 -m unittest discover -s tests -v

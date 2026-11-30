@@ -22,13 +22,13 @@ OpenFallGuard 用**两道筛选**：
 ## 工作原理
 
 ```text
- 你的摄像头（Tapo / Reolink，路由器上已禁止它访问外网）
+ 你的摄像头（Tapo / Reolink，路由器上已禁止它通过 RTSP 将监控视频外发）
         |  通过家里局域网传视频
         v
- 家里的小主机（树莓派 5 / 迷你电脑，跑一个 Docker 容器）
+ 家里的小主机（2手笔记本 / 迷你电脑，支持 Windows / macOS / Linux）
         |-- 每 15 分钟（可选）--> 上报心跳（失联超 60 分钟自动提醒）
         |
-        |  只有"可能有人躺在地上"持续 3 秒以上才会
+        |  "可能有人躺在地上"持续 3 秒以上就会（本地端宁愿放宽标准，将最终检测留给云上智能模型，漏报和误报之间要权衡）
         v   上传连续 3 张照片（间隔 1.5 秒）
  AWS 云端（无服务器，有事才计费）
    |
@@ -43,16 +43,16 @@ OpenFallGuard 用**两道筛选**：
    +-- 每周日 --> 自动发送每周健康简报（3 套内置模板可选，可在 artifacts/ 自行编辑）
 ```
 
-为什么要点按钮，而不是"打开邮件就算确认"？因为 Apple Mail、Gmail、Outlook 会**自动打开邮件里的链接和图片**来做安全扫描。如果打开链接就取消电话，邮件机器人可能悄悄把真正的紧急呼叫取消掉。所以只有真人点击按钮才算确认——而且即使主联系人已经被呼叫，点按钮也能取消备用联系人的后续外呼。
+为什么要明确点击点确认按钮为最终确认，而不是"打开邮件就算确认"？因为 Apple Mail、Gmail、Outlook 会**自动打开邮件里的链接和图片**来做安全扫描。如果打开链接就取消电话，邮件机器人可能悄悄把真正的紧急呼叫取消掉。所以只有真人点击按钮才算确认——而且即使主联系人已经被呼叫，点按钮也能取消备用联系人的后续外呼。
 
 ## 你需要准备什么
 
 | 准备项 | 说明 |
 |---|---|
 | 支持 **RTSP** 的家用摄像头 | Tapo、Reolink 都便宜好用。在摄像头 App 里开启 RTSP，并记下摄像头的局域网 IP。 |
-| 一台 24 小时开机的**家用小主机** | 树莓派 5 或 N100 迷你电脑。 |
+| 一台 24 小时开机的**家用小主机** | 2手笔记本（Windows / macOS）或 N100 迷你电脑（Linux）。 |
 | 一个 **AWS 账号** | 后面会创建一个低权限的 IAM 用户。 |
-| 小主机上装 **Docker** | 不想用 Docker 的话，装 Python 3.11 也行。 |
+| 小主机上装 **Python 3.11+** 或 **Docker** | 旧笔记本推荐直接用 Python 一键脚本（省内存）；Linux 迷你电脑推荐 Docker。 |
 | 你自己电脑上装 **AWS CLI** 和 **AWS SAM CLI** | SAM CLI 用来一键部署云端部分。 |
 
 ### 在你的电脑上安装工具（只需一次）
@@ -82,7 +82,7 @@ OpenFallGuard 用**两道筛选**：
 
 ### 第 1 步：开通 AI 模型
 
-在 AWS 控制台切换到区域 **加拿大（中部）`ca-central-1`**，打开 **Amazon Bedrock → Model access（模型访问）**，开通 **Amazon Nova Lite**。
+在 AWS 控制台切换到离你最近的区域或你个人喜欢的区域，比如 **加拿大（中部）`ca-central-1`**，打开 **Amazon Bedrock → Model access（模型访问）**，开通 **Amazon Nova Lite**。
 
 ### 第 2 步：部署云端部分（免 20 次交互问答）
 
@@ -134,7 +134,25 @@ sam build && sam deploy
 2. 给它附加 ARN 为 `HomeDevicePutOnlyPolicyArn` 的策略（仅允许向 `events/*` 上传）。
 3. 为这个用户创建访问密钥。
 
-### 第 4 步：启动小主机
+### 第 4 步：启动小主机（支持 Windows / macOS / Linux）
+
+先在 `local/` 目录下复制配置模板并填好最上面 6 行必填项（`local/app.py` 会自动读取同目录 `.env`）：
+
+#### 方式 A：一键原生运行（推荐用于二手 Windows / Mac 笔记本，无需装 Docker）
+
+- **Windows（PowerShell 或直接双击）**：
+  1. 在 `local\` 目录复制 `.env.example` 为 `.env`（`copy .env.example .env`）并用记事本填好 6 行必填项。
+  2. 双击运行 **`local\start.bat`**（或在终端执行 `cd local && start.bat`）。脚本会自动创建 `.venv`、安装依赖并启动监测。
+- **macOS / Linux**：
+  ```bash
+  cd local
+  cp .env.example .env
+  # 编辑 local/.env，填好最上面 6 行必填项
+  ./start.sh
+  ```
+  > macOS 防止息屏休眠可改用：`caffeinate -s ./start.sh`。
+
+#### 方式 B：Docker 运行（适合 Linux 迷你电脑，也兼容 Windows / macOS Docker Desktop）
 
 ```bash
 cd local
@@ -144,7 +162,9 @@ docker build -t openfallguard-local .
 docker run -d --restart unless-stopped --env-file .env openfallguard-local
 ```
 
-不想用 Docker？可以 `cd local && pip install -r requirements.txt && python3 app.py`。
+> **二手笔记本 24 小时运行小贴士**：
+> - 请在系统电源设置里**关闭自动睡眠 / 设为“合盖不睡眠”**，避免合上电脑后监控中断。
+> - 如果想直接用笔记本自带摄像头测试（`RTSP_URL=0`），Windows 和 macOS 请使用**方式 A（原生 Python）**，因为 Docker Desktop 无法直接调用本机摄像头；局域网 RTSP 摄像头两种方式均可正常使用。
 
 ### 第 5 步：自行管理模板与 AI 参考图（`artifacts/` 目录）
 
@@ -157,9 +177,14 @@ docker run -d --restart unless-stopped --env-file .env openfallguard-local
 
 一条命令同步到云端（**立即生效，无需重新部署**）：
 
-```bash
-./scripts/sync_artifacts.sh <EventsBucketName>
-```
+- **macOS / Linux**：
+  ```bash
+  ./scripts/sync_artifacts.sh <EventsBucketName>
+  ```
+- **Windows（PowerShell）**：
+  ```powershell
+  aws s3 sync artifacts s3://<EventsBucketName>/artifacts --region ca-central-1 --exclude "README.md" --exclude "reference_images/README.md"
+  ```
 
 ### 第 6 步：测试一下
 
@@ -171,7 +196,7 @@ aws s3 cp test.jpg s3://<EventsBucketName>/events/living-room-01/test.jpg
 
 ## 隐私
 
-- 只有"可能有异常"时才会拍照上传，不会持续把视频传到云端。
+- 只有本地YOLO模型判断"可能有异常"时才会视频截屏上传，不会持续把视频传到云端。
 - AI 判断不是跌倒的照片会**立刻全部删除**（包括连拍的所有帧）；其余事件照片 24 小时后自动删除。
 - 只有在确认页明确点击 **“误报”** 并授权后，该截图才会被存入你私有桶的 `artifacts/reference_images/false-positives/`（你可随时删除）。
 - 区域默认是 `ca-central-1`（加拿大蒙特利尔），满足加拿大数据驻留要求。
@@ -179,11 +204,10 @@ aws s3 cp test.jpg s3://<EventsBucketName>/events/living-room-01/test.jpg
 
 ## 已知局限
 
-- 初筛依据是人体外框形状（"看起来扁"），摄像头角度特殊或被家具遮挡时可能漏报。
 - 如果家里断网或停电，照片无法传到云端（开启离线心跳监测后，失联 60 分钟会收到提醒）。
 - 它不能代替真实环境的测试：在依赖它之前，请先在自己家里试一试。
 
-## 给开发者
+## 给开发者和AI Agents
 
 ```bash
 python3 -m unittest discover -s tests -v

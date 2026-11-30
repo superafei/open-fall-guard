@@ -127,6 +127,38 @@ class TestHomeBoxWatcher(unittest.TestCase):
         )
         self.assertEqual(local_app.mask_rtsp_url("0"), "0")
 
+    def test_load_dotenv_file_handles_bom_quotes_and_preserves_existing_env(self):
+        import os
+        import tempfile
+
+        env_backup = os.environ.copy()
+        try:
+            os.environ["DEVICE_ID"] = "already-set-in-shell"
+            os.environ.pop("S3_BUCKET", None)
+            os.environ.pop("RTSP_URL", None)
+            os.environ.pop("HEARTBEAT_API_KEY", None)
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                env_file = Path(tmpdir) / ".env"
+                # Include UTF-8 BOM (Windows Notepad), CRLF, comments, quotes, export prefix, and '=' in value
+                env_file.write_bytes(
+                    b"\xef\xbb\xbf# Comment line\r\n"
+                    b"\r\n"
+                    b"S3_BUCKET=my-fall-bucket\r\n"
+                    b'RTSP_URL="rtsp://user:p=ss@192.168.1.50:554/stream1"\r\n'
+                    b"export HEARTBEAT_API_KEY='hb-secret-123'\r\n"
+                    b"DEVICE_ID=from-dotenv-should-not-override\r\n"
+                )
+                count = local_app.load_dotenv_file(env_file)
+                self.assertEqual(count, 3)
+                self.assertEqual(os.environ["S3_BUCKET"], "my-fall-bucket")
+                self.assertEqual(os.environ["RTSP_URL"], "rtsp://user:p=ss@192.168.1.50:554/stream1")
+                self.assertEqual(os.environ["HEARTBEAT_API_KEY"], "hb-secret-123")
+                self.assertEqual(os.environ["DEVICE_ID"], "already-set-in-shell")
+        finally:
+            os.environ.clear()
+            os.environ.update(env_backup)
+
 
 if __name__ == "__main__":
     unittest.main()
