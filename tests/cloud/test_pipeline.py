@@ -47,6 +47,11 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         os.environ["PUSHOVER_BACKUP_USER_KEY"] = ""
         os.environ["HEARTBEAT_API_KEY"] = "hb-secret-key"
         os.environ["HEARTBEAT_TIMEOUT_MINUTES"] = "60"
+        os.environ["TELEGRAM_BOT_TOKEN"] = ""
+        os.environ["TELEGRAM_CHAT_ID"] = ""
+        os.environ["WEBHOOK_URL"] = ""
+        os.environ["WEEKLY_DIGEST_TEMPLATE"] = "concise"
+        os.environ["MAX_REFERENCE_IMAGES"] = "4"
 
     def tearDown(self):
         os.environ.clear()
@@ -480,6 +485,267 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             res = escalate_app.lambda_handler({"event_id": "evt9", "stage": "backup"}, None)
             self.assertEqual(res["action"], "backup_voice_call_placed")
             mock_esc.assert_called_once_with("evt9", stage="backup")
+
+        with patch.object(heartbeat_app, "send_weekly_digest", return_value={"action": "weekly_digest_sent"}) as mock_wk:
+            res = heartbeat_app.lambda_handler({"mode": "weekly_digest"}, None)
+            self.assertEqual(res["action"], "weekly_digest_sent")
+            mock_wk.assert_called_once()
+
+    def test_verify_auto_loads_reference_images_and_sends_telegram_and_webhook(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123456:TESTTOKEN"
+        os.environ["TELEGRAM_CHAT_ID"] = "-100999888"
+        os.environ["WEBHOOK_URL"] = "https://hooks.example.com/fall"
+
+        s3_objects = {
+            "events/lr-1/1700_1.jpeg": {"Body": io.BytesIO(b"evt1")},
+            "events/lr-1/1700_2.jpg": {
+                "Body": io.BytesIO(b"evt2"),
+                "Metadata": {"burst-keys": "events/lr-1/1700_1.jpeg", "burst-interval-seconds": "1.5"},
+            },
+            "artifacts/reference_images/false-positives/lr-1/100_fp1.jpg": {"Body": io.BytesIO(b"fp_img")},
+            "artifacts/reference_images/lr-1/sofa.png": {"Body": io.BytesIO(b"room_img")},
+            "artifacts/reference_images/shared/pet.jpg": {"Body": io.BytesIO(b"shared_img")},
+            "artifacts/templates/alerts/fall_alert.txt": {
+                "Body": io.BytesIO(b"CUSTOM ALERT {room_name}: {reason} -> {ack_url}")
+            },
+        }
+        s3_listings = {
+            "artifacts/reference_images/false-positives/lr-1/": {
+                "Contents": [
+                    {"Key": "artifacts/reference_images/false-positives/lr-1/100_fp1.jpg", "LastModified": "2026-11-28"},
+                ]
+            },
+            "artifacts/reference_images/lr-1/": {
+                "Contents": [
+                    {"Key": "artifacts/reference_images/lr-1/README.md"},
+                    {"Key": "artifacts/reference_images/lr-1/sofa.png"},
+                ]
+            },
+            "artifacts/reference_images/shared/": {
+                "Contents": [
+                    {"Key": "artifacts/reference_images/shared/pet.jpg"},
+                ]
+            },
+        }
+        s3 = MagicMock()
+        s3.get_object.side_effect = lambda Bucket, Key: s3_objects[Key]
+        s3.list_objects_v2.side_effect = lambda Bucket, Prefix: s3_listings.get(Prefix, {"Contents": []})
+
+        ddb = MagicMock()
+        devices_tbl = MagicMock()
+        devices_tbl.get_item.return_value = {"Item": {"device_id": "lr-1", "room_name": "Living Room"}}
+        events_tbl = MagicMock()
+        ddb.Table.side_effect = lambda name: devices_tbl if name == "TestDevices" else events_tbl
+
+        bedrock = MagicMock()
+        bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps({"is_fall": True, "confidence": 0.93, "reason": "On floor"})}]}}
+        }
+        sns = MagicMock()
+        sfn = MagicMock()
+        http_calls = []
+
+        def fake_http(url, body, content_type):
+            http_calls.append((url, body, content_type))
+            return 200, '{"ok": true}'
+
+        res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700_2.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn),
+            http_request=fake_http,
+        )
+
+        self.assertTrue(res["telegram_sent"])
+        self.assertTrue(res["webhook_sent"])
+        # Weekly stats updated on DevicesTable
+        devices_tbl.update_item.assert_called_once()
+
+        # Verify Bedrock received 3 reference images (FP + room + shared) + 2 event frames
+        content = bedrock.converse.call_args.kwargs["messages"][0]["content"]
+        img_blocks = [b["image"] for b in content if "image" in b]
+        self.assertEqual(len(img_blocks), 5)
+        self.assertEqual([b["source"]["bytes"] for b in img_blocks], [b"fp_img", b"room_img", b"shared_img", b"evt1", b"evt2"])
+        self.assertEqual(img_blocks[1]["format"], "png")
+        text_joined = "\n".join(b["text"] for b in content if "text" in b)
+        self.assertIn("USER-CONFIRMED FALSE POSITIVE", text_joined)
+
+        # Custom S3 alert template used in SNS
+        self.assertTrue(sns.publish.call_args.kwargs["Message"].startswith("CUSTOM ALERT Living Room: On floor"))
+
+        # Telegram sendMediaGroup + sendMessage + Webhook POST
+        urls = [c[0] for c in http_calls]
+        self.assertTrue(any("/sendMediaGroup" in u for u in urls))
+        self.assertTrue(any("/sendMessage" in u for u in urls))
+        self.assertIn("https://hooks.example.com/fall", urls)
+
+    def test_ack_page_two_options_and_false_positive_archives_reference_image(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123456:TESTTOKEN"
+        os.environ["TELEGRAM_CHAT_ID"] = "-100999888"
+        os.environ["WEBHOOK_URL"] = "https://hooks.example.com/ack"
+
+        ddb = MagicMock()
+        tbl = MagicMock()
+        tbl.get_item.return_value = {
+            "Item": {
+                "event_id": "evt_fp",
+                "device_id": "living-room-01",
+                "room_name": "客厅",
+                "s3_key": "events/living-room-01/1700_3.jpg",
+                "ack_token": "tok-fp",
+                "status": "PENDING",
+                "reason": "Possible fall near sofa",
+            }
+        }
+        ddb.Table.return_value = tbl
+
+        s3 = MagicMock()
+        s3.generate_presigned_url.return_value = "https://s3.example.com/img"
+        s3.get_object.return_value = {"Body": io.BytesIO(b"fp-snapshot-bytes")}
+
+        http_calls = []
+
+        def fake_http(url, body, content_type):
+            http_calls.append((url, json.loads(body.decode("utf-8"))))
+            return 200, '{"ok": true}'
+
+        # 1. GET page shows both "已确认" and "误报" options + exact consent hint
+        get_resp = ack_app.handle_ack_request("GET", "evt_fp", "tok-fp", clients=(ddb, s3), http_request=fake_http)
+        self.assertEqual(get_resp["statusCode"], 200)
+        self.assertIn("value='confirm'", get_resp["body"])
+        self.assertIn("value='false_positive'", get_resp["body"])
+        self.assertIn("授权后，这些确认误报的图片将用于更好地训练您的模型，因为我们会将其放入调用的 prompt 中", get_resp["body"])
+        s3.put_object.assert_not_called()
+        self.assertEqual(len(http_calls), 0)
+
+        # 2. POST action=false_positive marks ACKED, saves image under artifacts/reference_images/false-positives/, notifies group
+        post_resp = ack_app.handle_ack_request(
+            "POST",
+            "evt_fp",
+            "tok-fp",
+            action="false_positive",
+            clients=(ddb, s3),
+            http_request=fake_http,
+        )
+        self.assertEqual(post_resp["statusCode"], 200)
+        self.assertIn("已标记为误报", post_resp["body"])
+        s3.put_object.assert_called_once()
+        saved_key = s3.put_object.call_args.kwargs["Key"]
+        self.assertTrue(saved_key.startswith("artifacts/reference_images/false-positives/living-room-01/"))
+        self.assertTrue(saved_key.endswith("_evt_fp.jpg"))
+        self.assertEqual(s3.put_object.call_args.kwargs["Body"], b"fp-snapshot-bytes")
+
+        # DynamoDB updated with resolution & saved_reference_key
+        expr_vals = tbl.update_item.call_args.kwargs["ExpressionAttributeValues"]
+        self.assertEqual(expr_vals[":res"], "FALSE_POSITIVE")
+        self.assertEqual(expr_vals[":ref_key"], saved_key)
+
+        # Family group Telegram + Webhook closure notices sent
+        self.assertEqual(len(http_calls), 2)
+        self.assertIn("已标记为误报", http_calls[0][1]["text"])
+        self.assertEqual(http_calls[1][1]["event_type"], "ack_false_positive")
+
+        # Base64 form body parsing in lambda_handler
+        import base64
+        encoded = base64.b64encode(b"action=false_positive").decode("ascii")
+        self.assertEqual(
+            ack_app._parse_action_from_event({"body": encoded, "isBase64Encoded": True}),
+            "false_positive",
+        )
+
+    def test_weekly_digest_templates_custom_override_and_counter_reset(self):
+        os.environ["TELEGRAM_BOT_TOKEN"] = "123456:TESTTOKEN"
+        os.environ["TELEGRAM_CHAT_ID"] = "-100999888"
+        os.environ["WEBHOOK_URL"] = "https://hooks.example.com/digest"
+
+        now = 1_760_000_000
+        ddb = MagicMock()
+        tbl = MagicMock()
+        tbl.scan.return_value = {
+            "Items": [
+                {
+                    "device_id": "lr-1",
+                    "room_name": "客厅",
+                    "last_heartbeat_at": now - 300,
+                    "offline_alert_sent": False,
+                    "weekly_screened": 12,
+                    "weekly_false_positives": 11,
+                    "weekly_confirmed_falls": 1,
+                    "weekly_offline_events": 0,
+                },
+                {
+                    "device_id": "br-1",
+                    "room_name": "卧室",
+                    "last_heartbeat_at": now - 7200,
+                    "offline_alert_sent": True,
+                    "weekly_screened": 3,
+                    "weekly_false_positives": 3,
+                    "weekly_confirmed_falls": 0,
+                    "weekly_offline_events": 1,
+                },
+            ]
+        }
+        ddb.Table.return_value = tbl
+        sns = MagicMock()
+        s3 = MagicMock()
+        s3.get_object.side_effect = KeyError("no custom override")
+        http_calls = []
+
+        def fake_http(url, body, content_type):
+            http_calls.append((url, json.loads(body.decode("utf-8"))))
+            return 200, '{"ok": true}'
+
+        # Built-in warm_family template
+        res_warm = heartbeat_app.send_weekly_digest(
+            template_name="warm_family",
+            clients=(ddb, sns, s3),
+            http_request=fake_http,
+            now=now,
+        )
+        self.assertEqual(res_warm["action"], "weekly_digest_sent")
+        self.assertEqual(res_warm["template"], "warm_family")
+        self.assertIn("家人们好", res_warm["message"])
+        self.assertIn("15 次可疑画面", res_warm["message"])
+        self.assertIn("14 次日常误报", res_warm["message"])
+        self.assertTrue(res_warm["telegram_sent"])
+        self.assertTrue(res_warm["webhook_sent"])
+        sns.publish.assert_called_once()
+        # Counters reset for both devices
+        self.assertEqual(tbl.update_item.call_count, 2)
+
+        # Custom S3 template override
+        s3.get_object.side_effect = None
+        s3.get_object.return_value = {
+            "Body": io.BytesIO(b"CUSTOM WEEKLY: online={online_devices}/{total_devices}, filtered={total_false_positives}")
+        }
+        res_custom = heartbeat_app.send_weekly_digest(
+            template_name="my_family_style",
+            clients=(ddb, sns, s3),
+            http_request=fake_http,
+            now=now,
+        )
+        self.assertEqual(res_custom["message"], "CUSTOM WEEKLY: online=1/2, filtered=14")
+
+        # Disabled when set to "off"
+        sns.reset_mock()
+        res_off = heartbeat_app.send_weekly_digest(template_name="off", clients=(ddb, sns, s3), http_request=fake_http, now=now)
+        self.assertEqual(res_off["action"], "weekly_digest_disabled")
+        sns.publish.assert_not_called()
+
+    def test_artifact_templates_stay_in_sync_with_builtin_defaults(self):
+        pairs = [
+            ("artifacts/templates/alerts/fall_alert.txt", verify_app.DEFAULT_FALL_ALERT_TEMPLATE),
+            ("artifacts/templates/alerts/escalation_voice.txt", escalate_app.DEFAULT_VOICE_TEMPLATE),
+            ("artifacts/templates/alerts/escalation_fallback.txt", escalate_app.DEFAULT_FALLBACK_TEMPLATE),
+            ("artifacts/templates/alerts/offline_alert.txt", heartbeat_app.DEFAULT_OFFLINE_TEMPLATE),
+            ("artifacts/templates/alerts/recovery_alert.txt", heartbeat_app.DEFAULT_RECOVERY_TEMPLATE),
+            ("artifacts/templates/weekly_digest/concise.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["concise"]),
+            ("artifacts/templates/weekly_digest/warm_family.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["warm_family"]),
+            ("artifacts/templates/weekly_digest/detailed_metrics.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["detailed_metrics"]),
+        ]
+        for rel_path, builtin_text in pairs:
+            file_text = (ROOT / rel_path).read_text(encoding="utf-8").strip()
+            self.assertEqual(file_text, builtin_text.strip(), f"Template mismatch for {rel_path}")
 
 
 if __name__ == "__main__":

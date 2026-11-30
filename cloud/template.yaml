@@ -1,11 +1,63 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Multi-Frame Burst, Bot-Safe Ack, Two-Stage Escalation, and Offline Heartbeat
+Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Multi-Frame Burst, Telegram/Webhook, Bot-Safe Ack, Two-Stage Escalation, Heartbeat & Weekly Digest
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: 1. Core Notifications (Only AlertEmail is required)
+        Parameters:
+          - AlertEmail
+          - TelegramBotToken
+          - TelegramChatId
+          - WebhookUrl
+          - WeeklyDigestTemplate
+      - Label:
+          default: 2. Optional Escalation (Phone Call / Pushover Emergency / Backup Contact)
+        Parameters:
+          - EscalationWaitSeconds
+          - BackupEscalationWaitSeconds
+          - VoiceProvider
+          - EmergencyPhoneNumber
+          - BackupEmergencyPhoneNumber
+          - VoiceOriginationNumber
+          - TwilioAccountSid
+          - TwilioAuthToken
+          - TwilioFromNumber
+          - PushoverAppToken
+          - PushoverUserKey
+          - PushoverBackupUserKey
+      - Label:
+          default: 3. Optional Offline Heartbeat & AI Tuning
+        Parameters:
+          - HeartbeatApiKey
+          - HeartbeatTimeoutMinutes
+          - BedrockModelId
+          - MinConfidence
 
 Parameters:
   AlertEmail:
     Type: String
-    Description: Email address to receive initial fall alerts and offline notices via Amazon SNS
+    Description: Email address to receive fall alerts, offline notices, and weekly health digests via Amazon SNS
+  TelegramBotToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Telegram Bot token (from @BotFather) for instant family-group photo alerts
+  TelegramChatId:
+    Type: String
+    Default: ""
+    Description: Optional Telegram chat or family group ID for instant alerts and weekly digests
+  WebhookUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional generic Webhook URL (Discord / Slack / Feishu / WeCom / Home Assistant)
+  WeeklyDigestTemplate:
+    Type: String
+    Default: concise
+    Description: Weekly health digest template name (concise, warm_family, detailed_metrics, off, or a custom name in artifacts/templates/weekly_digest/)
   BedrockModelId:
     Type: String
     Default: amazon.nova-lite-v1:0
@@ -78,7 +130,7 @@ Parameters:
   HeartbeatTimeoutMinutes:
     Type: Number
     Default: 60
-    Description: Minutes without a home box heartbeat before sending an offline alert email
+    Description: Minutes without a home box heartbeat before sending an offline alert
 
 Globals:
   Function:
@@ -162,11 +214,19 @@ Resources:
           EVENTS_TABLE: !Ref EventsTable
           EVENTS_BUCKET: !Ref EventsBucket
           PRESIGNED_URL_TTL_SECONDS: "900"
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
         - S3ReadPolicy:
             BucketName: !Ref EventsBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub "${EventsBucket.Arn}/artifacts/reference_images/false-positives/*"
       Events:
         GetAckPage:
           Type: HttpApi
@@ -189,14 +249,24 @@ Resources:
       Environment:
         Variables:
           DEVICES_TABLE: !Ref DevicesTable
+          EVENTS_BUCKET: !Ref EventsBucket
           ALERT_TOPIC_ARN: !Ref AlertTopic
           HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
           HEARTBEAT_TIMEOUT_MINUTES: !Ref HeartbeatTimeoutMinutes
+          WEEKLY_DIGEST_TEMPLATE: !Ref WeeklyDigestTemplate
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref DevicesTable
         - SNSPublishMessagePolicy:
             TopicName: !GetAtt AlertTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "${EventsBucket.Arn}/artifacts/templates/*"
       Events:
         PostHeartbeat:
           Type: HttpApi
@@ -210,6 +280,13 @@ Resources:
             Schedule: rate(15 minutes)
             Description: Check for home boxes that have stopped sending heartbeats
             Enabled: true
+        WeeklyHealthDigest:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 16 ? * SUN *)
+            Description: Send weekly home safety health digest every Sunday at 16:00 UTC
+            Input: '{"mode":"weekly_digest"}'
+            Enabled: true
 
   EscalateFunction:
     Type: AWS::Serverless::Function
@@ -219,6 +296,7 @@ Resources:
       Environment:
         Variables:
           EVENTS_TABLE: !Ref EventsTable
+          EVENTS_BUCKET: !Ref EventsBucket
           ALERT_TOPIC_ARN: !Ref AlertTopic
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
           VOICE_PROVIDER: !Ref VoiceProvider
@@ -241,6 +319,10 @@ Resources:
               Action:
                 - sms-voice:SendVoiceMessage
               Resource: "*"
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "${EventsBucket.Arn}/artifacts/templates/*"
 
   EscalationStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -301,6 +383,9 @@ Resources:
           ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
           BACKUP_ESCALATION_WAIT_SECONDS: !Ref BackupEscalationWaitSeconds
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
       Policies:
         - S3ReadPolicy:
             BucketName: !Ref EventsBucket
@@ -313,7 +398,7 @@ Resources:
               Action:
                 - bedrock:InvokeModel
               Resource: "*"
-        - DynamoDBReadPolicy:
+        - DynamoDBCrudPolicy:
             TableName: !Ref DevicesTable
         - DynamoDBWritePolicy:
             TableName: !Ref EventsTable
@@ -349,10 +434,10 @@ Resources:
 
 Outputs:
   EventsBucketName:
-    Description: S3 bucket for home box uploads (events/) and home reference photos (references/)
+    Description: S3 bucket for home box uploads (events/) and user artifacts (artifacts/templates/, artifacts/reference_images/)
     Value: !Ref EventsBucket
   DevicesTableName:
-    Description: DynamoDB table for non-PII room context, reference images, and heartbeat status
+    Description: DynamoDB table for non-PII room context, heartbeat status, and weekly stats
     Value: !Ref DevicesTable
   EventsTableName:
     Description: DynamoDB table tracking fall alert acknowledgement states
@@ -364,7 +449,7 @@ Outputs:
     Description: Base URL for home box heartbeat pings (POST /heartbeat/{device_id})
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/heartbeat"
   AlertTopicArn:
-    Description: SNS topic ARN for fall alerts and offline notices
+    Description: SNS topic ARN for fall alerts, offline notices, and weekly digests
     Value: !Ref AlertTopic
   HomeDevicePutOnlyPolicyArn:
     Description: Attach this managed policy to your home box IAM user/role

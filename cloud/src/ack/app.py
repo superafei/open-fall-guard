@@ -1,13 +1,26 @@
+import base64
 import hmac
 import html
+import json
 import logging
 import os
+import re
 import time
+import urllib.parse
+import urllib.request
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 ACKABLE_STATUSES = {"PENDING", "ESCALATED_PRIMARY"}
+SAFE_DEVICE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+FALSE_POSITIVE_HINT_ZH = (
+    "（授权后，这些确认误报的图片将用于更好地训练您的模型，因为我们会将其放入调用的 prompt 中。）"
+)
+FALSE_POSITIVE_HINT_EN = (
+    "(By choosing this option, you authorize saving this snapshot to your private reference folder "
+    "so it is included in future AI prompts to improve accuracy.)"
+)
 DISCLAIMER_HTML = (
     "<p style='font-size:12px;color:#64748b;margin-top:20px;border-top:1px solid #e2e8f0;padding-top:10px;'>"
     "声明 / Disclaimer: OpenFallGuard 仅为辅助性居家安全原型，不是医疗器械，不能替代专业护理或 911 紧急呼叫。"
@@ -22,6 +35,17 @@ def _get_clients():
     return boto3.resource("dynamodb"), boto3.client("s3")
 
 
+def _default_http_request(url: str, body: bytes, content_type: str, timeout: float = 8.0) -> tuple:
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return getattr(resp, "status", 200), resp.read().decode("utf-8", errors="replace")
+
+
 def _html_response(status_code: int, body: str) -> dict:
     return {
         "statusCode": status_code,
@@ -33,8 +57,103 @@ def _html_response(status_code: int, body: str) -> dict:
     }
 
 
-def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> dict:
+def _safe_device_id(device_id: str) -> str:
+    cleaned = SAFE_DEVICE_ID_RE.sub("-", str(device_id or "").strip()).strip("-")
+    return cleaned[:64] or "unknown-device"
+
+
+def _archive_false_positive_snapshot(s3_client, bucket: str, item: dict, ts: int) -> str:
+    source_key = str(item.get("s3_key", "")).strip()
+    if not bucket or not source_key:
+        return ""
+    device_id = _safe_device_id(item.get("device_id", "unknown-device"))
+    event_id = _safe_device_id(item.get("event_id", "evt"))
+    dest_key = f"artifacts/reference_images/false-positives/{device_id}/{ts}_{event_id}.jpg"
+    try:
+        img_bytes = s3_client.get_object(Bucket=bucket, Key=source_key)["Body"].read()
+        s3_client.put_object(
+            Bucket=bucket,
+            Key=dest_key,
+            Body=img_bytes,
+            ContentType="image/jpeg",
+        )
+        logger.info("Archived authorized false-positive reference device_id=%s event_id=%s", device_id, event_id)
+        return dest_key
+    except Exception as exc:
+        logger.warning("Failed to archive false-positive reference event_id=%s: %s", event_id, type(exc).__name__)
+        return ""
+
+
+def _notify_family_closure(http_request, room_name: str, resolution: str, saved_ref: bool) -> None:
+    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+
+    if resolution == "FALSE_POSITIVE":
+        ref_note = "，误报截图已按授权归档用于优化后续 AI 提示词" if saved_ref else ""
+        text = f"ℹ️ 已标记为误报：{room_name} 告警已关闭，后续自动电话已取消{ref_note}。"
+        event_type = "ack_false_positive"
+    else:
+        text = f"✅ 已确认：{room_name} 跌倒告警已由家人处理，后续自动电话已取消。"
+        event_type = "ack_confirmed"
+
+    if telegram_token and telegram_chat_id:
+        try:
+            http_request(
+                f"https://api.telegram.org/bot{telegram_token}/sendMessage",
+                json.dumps({"chat_id": telegram_chat_id, "text": text}, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+            )
+        except Exception as exc:
+            logger.warning("Telegram closure notice failed error=%s", type(exc).__name__)
+
+    if webhook_url:
+        try:
+            payload = {
+                "event_type": event_type,
+                "room_name": room_name,
+                "resolution": resolution,
+                "saved_reference_image": saved_ref,
+                "message": text,
+                "text": text,
+                "content": text,
+                "timestamp": int(time.time()),
+            }
+            http_request(
+                webhook_url,
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+            )
+        except Exception as exc:
+            logger.warning("Webhook closure notice failed error=%s", type(exc).__name__)
+
+
+def _parse_action_from_event(event: dict) -> str:
+    raw_body = event.get("body") or ""
+    if raw_body and event.get("isBase64Encoded"):
+        try:
+            raw_body = base64.b64decode(raw_body).decode("utf-8", errors="replace")
+        except Exception:
+            raw_body = ""
+    if raw_body:
+        parsed = urllib.parse.parse_qs(raw_body)
+        values = parsed.get("action")
+        if values:
+            return str(values[0]).strip().lower()
+    query_action = (event.get("queryStringParameters") or {}).get("action", "")
+    return str(query_action).strip().lower() or "confirm"
+
+
+def handle_ack_request(
+    method: str,
+    event_id: str,
+    token: str,
+    action: str = "confirm",
+    clients=None,
+    http_request=None,
+) -> dict:
     dynamodb_resource, s3_client = clients or _get_clients()
+    req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("EVENTS_TABLE", "")
     bucket = os.environ.get("EVENTS_BUCKET", "")
@@ -52,32 +171,62 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
     if not expected_token or not hmac.compare_digest(expected_token, token):
         return _html_response(403, "<h2>Invalid acknowledgement token</h2>")
 
-    room_name = html.escape(str(item.get("room_name", "Unknown Room")))
+    raw_room_name = str(item.get("room_name", "Unknown Room"))
+    room_name = html.escape(raw_room_name)
     reason = html.escape(str(item.get("reason", "")))
     status = str(item.get("status", "PENDING"))
 
     # POST: explicit human button click -> mark ACKED and cancel any pending escalation calls
     if method.upper() == "POST":
+        normalized_action = "false_positive" if str(action).strip().lower() == "false_positive" else "confirm"
+        resolution = "FALSE_POSITIVE" if normalized_action == "false_positive" else "CONFIRMED"
+        saved_ref_key = ""
+
         if status in ACKABLE_STATUSES:
+            ts = int(time.time())
+            if resolution == "FALSE_POSITIVE":
+                saved_ref_key = _archive_false_positive_snapshot(s3_client, bucket, item, ts)
+
+            update_expr = "SET #s = :acked, acked_at = :ts, ack_resolution = :res"
+            expr_values = {":acked": "ACKED", ":ts": ts, ":res": resolution}
+            if saved_ref_key:
+                update_expr += ", saved_reference_key = :ref_key"
+                expr_values[":ref_key"] = saved_ref_key
+
             table.update_item(
                 Key={"event_id": event_id},
-                UpdateExpression="SET #s = :acked, acked_at = :ts",
+                UpdateExpression=update_expr,
                 ExpressionAttributeNames={"#s": "status"},
-                ExpressionAttributeValues={":acked": "ACKED", ":ts": int(time.time())},
+                ExpressionAttributeValues=expr_values,
             )
             status = "ACKED"
-            logger.info("Event acknowledged via POST event_id=%s", event_id)
+            logger.info("Event acknowledged via POST event_id=%s resolution=%s", event_id, resolution)
+            _notify_family_closure(req_fn, raw_room_name, resolution, saved_ref=bool(saved_ref_key))
+
+        if resolution == "FALSE_POSITIVE":
+            title_text = f"已标记为误报：{room_name}"
+            detail_html = (
+                "<p>当前状态：<strong>ACKED（误报）</strong>。系统已取消后续自动外呼电话。</p>"
+                "<p style='padding:10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;color:#166534;'>"
+                "感谢反馈！已按您的授权将该图片保存至您的专属 AI 参考图目录，后续识别时将作为参考放入 prompt，帮助减少同类误报。"
+                "</p>"
+            )
+        else:
+            title_text = f"已确认：{room_name}"
+            detail_html = (
+                f"<p>当前状态：<strong>{html.escape(status)}</strong>。系统已取消后续自动外呼电话。</p>"
+            )
 
         return _html_response(
             200,
             f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px;color:#0f172a;}}</style></head>"
-            f"<body><h2>已确认：{room_name}</h2>"
-            f"<p>当前状态：<strong>{html.escape(status)}</strong>。系统已取消后续自动外呼电话。</p>"
+            f"<body><h2>{title_text}</h2>"
+            f"{detail_html}"
             f"<p>AI 判断摘要：{reason}</p>{DISCLAIMER_HTML}</body></html>",
         )
 
-    # GET: display snapshot(s) + POST button (safe against Apple Mail / Outlook link prefetchers)
+    # GET: display snapshot(s) + POST buttons (safe against Apple Mail / Outlook link prefetchers)
     s3_keys = item.get("s3_keys") or ([item["s3_key"]] if item.get("s3_key") else [])
     images_html_parts = []
     total_frames = len(s3_keys)
@@ -105,14 +254,30 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
         else ""
     )
 
-    action_block = (
-        f"{primary_notice}<form method='POST' action='{safe_action}'>"
-        f"<button type='submit' style='width:100%;padding:16px;font-size:18px;font-weight:700;"
-        f"background:#1d4ed8;color:#fff;border:none;border-radius:8px;cursor:pointer;'>"
-        f"我已看到现场，取消自动电话 / Acknowledge &amp; Cancel Call</button></form>"
-        if status in ACKABLE_STATUSES
-        else f"<p style='padding:12px;background:#e2e8f0;border-radius:6px;'>当前状态：<strong>{html.escape(status)}</strong>（无需重复确认）</p>"
-    )
+    if status in ACKABLE_STATUSES:
+        action_block = (
+            f"{primary_notice}"
+            f"<form method='POST' action='{safe_action}' style='margin-bottom:12px;'>"
+            f"<input type='hidden' name='action' value='confirm'/>"
+            f"<button type='submit' style='width:100%;padding:16px;font-size:18px;font-weight:700;"
+            f"background:#1d4ed8;color:#fff;border:none;border-radius:8px;cursor:pointer;'>"
+            f"已确认（我已看到，取消自动电话） / Confirm &amp; Cancel Call</button></form>"
+            f"<form method='POST' action='{safe_action}'>"
+            f"<input type='hidden' name='action' value='false_positive'/>"
+            f"<button type='submit' style='width:100%;padding:14px;font-size:16px;font-weight:600;"
+            f"background:#f8fafc;color:#0f172a;border:2px solid #94a3b8;border-radius:8px;cursor:pointer;'>"
+            f"误报（取消自动电话并授权优化 AI） / False Positive</button>"
+            f"<p style='font-size:13px;color:#475569;margin:8px 0 0 0;line-height:1.5;'>"
+            f"{html.escape(FALSE_POSITIVE_HINT_ZH)}<br/>{html.escape(FALSE_POSITIVE_HINT_EN)}</p>"
+            f"</form>"
+        )
+    else:
+        resolution_label = html.escape(str(item.get("ack_resolution", "")))
+        extra = f"（{resolution_label}）" if resolution_label else ""
+        action_block = (
+            f"<p style='padding:12px;background:#e2e8f0;border-radius:6px;'>"
+            f"当前状态：<strong>{html.escape(status)}</strong>{extra}（无需重复确认）</p>"
+        )
 
     page = (
         f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -131,7 +296,9 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
 
 
 def lambda_handler(event, context):
-    method = event.get("requestContext", {}).get("http", {}).get("method", "GET")
-    event_id = (event.get("pathParameters") or {}).get("event_id", "")
-    token = (event.get("queryStringParameters") or {}).get("token", "")
-    return handle_ack_request(method, event_id, token)
+    payload = event or {}
+    method = (payload.get("requestContext") or {}).get("http", {}).get("method", "GET")
+    event_id = (payload.get("pathParameters") or {}).get("event_id", "")
+    token = (payload.get("queryStringParameters") or {}).get("token", "")
+    action = _parse_action_from_event(payload) if method.upper() == "POST" else "confirm"
+    return handle_ack_request(method, event_id, token, action=action)

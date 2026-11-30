@@ -1,0 +1,3 @@
+[OpenFallGuard RECOVERY]
+Your home box for {room_name} ({device_id}) is back online and sending heartbeats normally.
+{disclaimer}

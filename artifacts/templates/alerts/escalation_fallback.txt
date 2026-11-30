@@ -1,0 +1,5 @@
+[ESCALATED ALERT] {stage_note}
+Room: {room_name}
+Observation: {reason}
+Please check immediately. (Configure AWS Voice, Twilio Voice, or Pushover Emergency to enable phone calls or silent-mode-bypassing push alerts.)
+{disclaimer}

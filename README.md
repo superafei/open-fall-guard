@@ -13,11 +13,11 @@ Camera-based fall detectors often cry wolf: a person lying on the sofa, bending 
 OpenFallGuard uses **two passes**:
 
 1. **A small program on a mini PC at home** watches your camera and only picks out "someone might be lying on the floor". This is cheap and runs locally.
-2. **Cloud AI (Amazon Bedrock)** then looks at a short **3-photo sequence** (spaced 1.5 seconds apart) so it can see motion—including slow slides or slumps—and decide if it is a real fall. If not, all photos are **deleted immediately** and nobody is bothered.
+2. **Cloud AI (Amazon Bedrock)** then looks at a short **3-photo sequence** (spaced 1.5 seconds apart) alongside any normal room reference photos you provide, deciding if it is a real fall. If not, all photos are **deleted immediately** and nobody is bothered.
 
-If it *is* a real fall, you get an email with the photos. If nobody confirms within 2 minutes, the system **escalates** (phone call via AWS or Twilio, and/or a silent-mode-bypassing **Pushover Emergency** alert). If still unacknowledged after another 2 minutes, it automatically alerts your **backup family contact**.
+If it *is* a real fall, you get an instant **Telegram family-group alert with the 3 photos** (and/or Email & Webhook). On the confirmation page you can tap **Confirm** or **False Positive** (which optionally saves that snapshot into your private AI prompt reference folder so similar false alarms stop happening). If nobody responds within 2 minutes, the system escalates to **Pushover Emergency** (bypasses silent mode) and/or an **automated phone call** (AWS Voice or Twilio), and after another 2 minutes alerts your **backup family contact**.
 
-It also includes an optional **offline heartbeat monitor**: if the home box loses power or internet for more than an hour, you get an email alert.
+It also includes an optional **offline heartbeat monitor** (alerts if the home box loses power/internet > 60 min) and a **weekly health digest** with multiple selectable templates so your family knows the system is healthy every week.
 
 ## How it works
 
@@ -32,14 +32,16 @@ It also includes an optional **offline heartbeat monitor**: if the home box lose
         v   uploads a 3-photo burst (1.5s apart)
  AWS (serverless, you pay only when something happens)
    |
-   +-- AI checks the 3-photo sequence
+   +-- AI checks the 3 photos (+ your reference photos from artifacts/reference_images/)
    |     +-- Not a fall  -->  all 3 photos deleted immediately, no alert
-   |     +-- Real fall   -->  email with photos + "I've seen it" button
+   |     +-- Real fall   -->  Telegram family group (with 3 photos) + Email + Webhook
    |                               |
-   |             you press the button within 2 min  -->  all calls cancelled
-   |             nobody presses it                  -->  primary phone call / Pushover Emergency
-   |                               |
-   |             still no button press after +2 min -->  backup contact phone call / Pushover
+   |         tap "Confirm" or "False Positive" within 2 min --> all calls cancelled
+   |           ("False Positive" saves snapshot as AI reference with your consent)
+   |         nobody responds                                --> primary call / Pushover Emergency
+   |         still no response after +2 min                 --> backup contact call / Pushover
+   |
+   +-- Every Sunday --> Weekly health digest (choose from 3 templates or customize in artifacts/)
 ```
 
 Why a button instead of "opened the email = confirmed"? Apple Mail, Gmail and Outlook **automatically open links and images** to scan them. If opening the link cancelled the call, an email robot could silently cancel a real emergency. So only an actual button press counts—and pressing it after the primary alert also cancels the backup contact call.
@@ -52,7 +54,7 @@ Why a button instead of "opened the email = confirmed"? Apple Mail, Gmail and Ou
 | An always-on **home box** | Raspberry Pi 5 or a small N100 mini PC. |
 | An **AWS account** | You will create a low-privilege IAM user (see below). |
 | **Docker** on the home box | Or Python 3.11 if you prefer not to use Docker. |
-| **AWS CLI** and **AWS SAM CLI** on your laptop | SAM CLI is a small command-line tool that deploys the cloud part for you. See installation below. |
+| **AWS CLI** and **AWS SAM CLI** on your laptop | SAM CLI deploys the cloud stack for you. |
 
 ### Install the tools on your laptop (one time)
 
@@ -61,131 +63,120 @@ Why a button instead of "opened the email = confirmed"? Apple Mail, Gmail and Ou
   - Windows: `winget install Amazon.SAM-CLI`
   - macOS: `brew install aws-sam-cli`
 
-Check they work: `aws --version` and `sam --version`.
-
-Then run `aws configure` and enter the access key of an IAM user that is allowed to deploy (an admin user is the simplest for a first try).
+Check they work: `aws --version` and `sam --version`, then run `aws configure`.
 
 ## Expected monthly cost: about US$1–2
 
-Everything in the cloud is pay-per-use, and nothing is billed while idle (no servers to run).
+Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
-- Normal days: almost free. Most months fall inside AWS free tiers or cost a few cents.
-- Each camera alert (3-photo sequence) costs a fraction of a cent for the AI check.
-- **Offline heartbeat monitor**: checks every 15 minutes (~2,880 tiny Lambda runs/month), effectively US$0.00–$0.01/month within AWS free tiers.
-- **Backup contact escalation**: adds 3 Step Functions transitions only on real unacknowledged falls (effectively US$0.00/month).
-- **Optional voice calls (AWS or Twilio)**: automatic phone calls require an AWS voice phone number or a Twilio number, which usually has a **small monthly rental fee** plus a per-minute call fee. Check current AWS / Twilio pricing for your region.
-- **Optional Pushover Emergency Priority**: a low-cost alternative to monthly phone rental fees (Pushover is a small one-time app purchase) that **bypasses silent / Do Not Disturb mode** on iOS and Android.
-- If you skip both phone calls and Pushover, the system sends an urgent follow-up email instead.
+- Normal days: almost free (most months fall inside AWS free tiers or cost a few cents).
+- Each camera alert (3-photo sequence + reference photos): a fraction of a cent for the AI check.
+- **Telegram / Webhook / Weekly Health Digest**: US$0.00/month.
+- **Offline heartbeat monitor**: checks every 15 min (~2,880 tiny Lambda runs/month), effectively US$0.00–$0.01/month within AWS free tiers.
+- **Backup contact escalation**: adds 3 Step Functions transitions only on unacknowledged falls (effectively US$0.00/month).
+- **Optional voice calls (AWS or Twilio)**: requires a phone number (small monthly rental + per-minute call fee).
+- **Optional Pushover Emergency Priority**: small one-time app purchase (no monthly phone rental) that **bypasses silent / Do Not Disturb mode**.
 
 > Tip: set an AWS Budget alert (for example, US$5/month) so you are never surprised.
 
-## Quickstart
+## Quickstart (Simplified Setup)
 
 ### Step 1. Turn on the AI model
 
 In the AWS console, switch to region **Canada (Central) `ca-central-1`**, open **Amazon Bedrock → Model access**, and enable **Amazon Nova Lite**.
 
-### Step 2. Deploy the cloud part (about 10 minutes)
+### Step 2. Deploy the cloud part (zero interactive wizard!)
+
+Instead of answering 20 prompts in `sam deploy --guided`, copy the ready-made minimal config file:
 
 ```bash
 cd cloud
-sam build
-sam deploy --guided
+cp samconfig.toml.example samconfig.toml
 ```
 
-The wizard asks a few questions. Only `AlertEmail` is required; everything else is optional and can be left at its default:
+Open `cloud/samconfig.toml` and fill in your `AlertEmail` (the **only required field**). Optionally add `TelegramBotToken` + `TelegramChatId` for instant family-group photo alerts, or change `WeeklyDigestTemplate` (`concise`, `warm_family`, `detailed_metrics`, or `off`).
 
-| Question | What to enter |
-|---|---|
-| `AlertEmail` | The email that should receive alerts and offline notices. **AWS will email you a confirmation link; you must click it**, otherwise no alerts arrive. |
-| `EscalationWaitSeconds` | Seconds to wait before alerting the primary contact (default `120`). |
-| `BackupEscalationWaitSeconds` | Seconds to wait after primary escalation before alerting the backup contact (default `120`). |
-| `VoiceProvider` | `aws` (default, AWS End User Messaging Voice) or `twilio` (Twilio Voice). |
-| `EmergencyPhoneNumber`, `BackupEmergencyPhoneNumber` | **Optional.** Primary and backup phone numbers in international format, e.g. `+19025551234`. |
-| `VoiceOriginationNumber` | **Optional (`aws`).** Your AWS Voice origination phone number. |
-| `TwilioAccountSid`, `TwilioAuthToken`, `TwilioFromNumber` | **Optional (`twilio`).** Your Twilio credentials and caller number. |
-| `PushoverAppToken`, `PushoverUserKey`, `PushoverBackupUserKey` | **Optional.** Pushover credentials for silent-mode-bypassing Emergency Priority alerts (primary and optional backup user). |
-| `HeartbeatApiKey`, `HeartbeatTimeoutMinutes` | **Optional.** Any random secret string (e.g. 24+ characters) to turn on offline home-box monitoring (default timeout `60` minutes). Leave blank to disable. |
+Then deploy:
 
-When it finishes it prints **Outputs**. Write down:
+```bash
+sam build && sam deploy
+```
 
-- `EventsBucketName`: the name of your photo bucket
-- `HomeDevicePutOnlyPolicyArn`: a permission the home box will use
-- `HeartbeatApiBaseUrl`: (only needed if you set `HeartbeatApiKey`)
+> Click the AWS SNS confirmation link sent to your email so email alerts are activated.
 
-### Step 3. Give the home box a key (upload-only)
+Write down from **Outputs**:
+- `EventsBucketName`
+- `HomeDevicePutOnlyPolicyArn`
+- `HeartbeatApiBaseUrl` (optional, only if you enabled `HeartbeatApiKey`)
 
-The home box should be able to do **one thing only** in AWS IAM: upload photos. In the AWS console:
+<details>
+<summary>All optional cloud parameters (Escalation, Pushover, Twilio, Webhook, Heartbeat)</summary>
 
+| Group | Parameter | Notes |
+|---|---|---|
+| Core | `AlertEmail` | **Required.** Email for alerts, offline notices, weekly digest. |
+| Core | `TelegramBotToken`, `TelegramChatId` | Instant family-group alerts with 3 photos + closure notices. |
+| Core | `WebhookUrl` | Generic JSON webhook (Discord / Slack / Feishu / WeCom / Home Assistant). |
+| Core | `WeeklyDigestTemplate` | `concise` (default), `warm_family`, `detailed_metrics`, `off`, or custom filename in `artifacts/templates/weekly_digest/`. |
+| Escalation | `EscalationWaitSeconds`, `BackupEscalationWaitSeconds` | Primary & backup wait timers (default `120`s each). |
+| Escalation | `VoiceProvider` | `aws` (default) or `twilio`. |
+| Escalation | `EmergencyPhoneNumber`, `BackupEmergencyPhoneNumber` | E.164 numbers, e.g. `+19025551234`. |
+| Escalation | `VoiceOriginationNumber` | AWS Voice origination number (`VoiceProvider=aws`). |
+| Escalation | `TwilioAccountSid`, `TwilioAuthToken`, `TwilioFromNumber` | Twilio credentials (`VoiceProvider=twilio`). |
+| Escalation | `PushoverAppToken`, `PushoverUserKey`, `PushoverBackupUserKey` | Silent-mode-bypassing Emergency Priority alerts. |
+| Monitoring | `HeartbeatApiKey`, `HeartbeatTimeoutMinutes` | Set any 24+ char random string to enable offline alerts (default `60` min). |
+
+</details>
+
+### Step 3. Give the home box an upload-only key
+
+In the AWS console:
 1. IAM → Users → create a user, e.g. `openfallguard-home`.
-2. Attach the policy whose ARN is `HomeDevicePutOnlyPolicyArn`.
+2. Attach the policy whose ARN is `HomeDevicePutOnlyPolicyArn` (upload-only on `events/*`).
 3. Create an access key for that user.
-
-Even if the home box is stolen, this key cannot read or delete anything.
 
 ### Step 4. Start the home box
 
-On the home box, create a file `local/.env`:
-
-```bash
-RTSP_URL=rtsp://camera-user:camera-password@192.168.1.50:554/stream1
-S3_BUCKET=<EventsBucketName from step 2>
-DEVICE_ID=living-room-01
-AWS_REGION=ca-central-1
-AWS_ACCESS_KEY_ID=<from step 3>
-AWS_SECRET_ACCESS_KEY=<from step 3>
-
-# Optional: enable offline heartbeat monitoring (pings every 15 min)
-HEARTBEAT_API_BASE_URL=<HeartbeatApiBaseUrl from step 2>
-HEARTBEAT_API_KEY=<the HeartbeatApiKey you chose in step 2>
-```
-
-Then:
-
 ```bash
 cd local
+cp .env.example .env
+# Edit local/.env and fill in the 6 required lines
 docker build -t openfallguard-local .
 docker run -d --restart unless-stopped --env-file .env openfallguard-local
 ```
 
-Prefer no Docker? `cd local && pip install -r requirements.txt && python3 app.py` (set the same variables in your shell first).
+Prefer no Docker? `cd local && pip install -r requirements.txt && python3 app.py`.
 
-Optional tuning (add to `.env`):
+### Step 5. Customize templates & AI reference photos (`artifacts/`)
 
-- `BURST_FRAMES`: photos uploaded per alert (default `3`; set `1` for single-photo mode)
-- `BURST_INTERVAL_SECONDS`: spacing between burst photos in seconds (default `1.5`)
-- `DWELL_SECONDS`: how long someone must stay down before uploading (default `3`)
-- `COOLDOWN_SECONDS`: minimum gap between uploads (default `30`)
-- `ASPECT_RATIO_THRESHOLD`: how "flat" a person must look (default `1.15`)
-- `HEARTBEAT_INTERVAL_SECONDS`: seconds between heartbeat pings (default `900` = 15 min)
+All user-editable templates and AI reference images live in one folder — [`artifacts/`](artifacts/README.md):
 
-### Step 5. Test it
+- `artifacts/templates/alerts/`: edit alert, voice script, offline, and recovery wording.
+- `artifacts/templates/weekly_digest/`: pick between `concise.txt`, `warm_family.txt`, `detailed_metrics.txt`, or add your own `.txt` template.
+- `artifacts/reference_images/`: drop normal room photos into `shared/` or `<device_id>/` (e.g., `living-room-01/sofa.jpg`). Cloud AI automatically includes them on every check!
+- When you tap **False Positive** on the confirmation page, you explicitly authorize archiving that snapshot into `artifacts/reference_images/false-positives/<device_id>/` so future AI prompts learn to ignore similar non-fall scenes.
 
-Upload any photo of a person lying on the floor to your bucket (with your normal admin login, not the home key):
+Sync changes to the cloud in one command (**takes effect immediately, no redeploy needed**):
+
+```bash
+./scripts/sync_artifacts.sh <EventsBucketName>
+```
+
+### Step 6. Test it
 
 ```bash
 aws s3 cp test.jpg s3://<EventsBucketName>/events/living-room-01/test.jpg
 ```
 
-Within a few seconds you should either get an alert email (if the AI thinks it is a fall), or the photo disappears from the bucket (if it does not). Use the email's button to check that the "cancel call" page works.
-
-## Make the AI more accurate (optional)
-
-You can tell the AI about each room so it makes fewer mistakes, for example "the bed is on the left, the dog sleeps on the rug". Add an item to the `DevicesTable` DynamoDB table (AWS console → DynamoDB → Tables → Explore items):
-
-| Field | Example |
-|---|---|
-| `device_id` (must match `DEVICE_ID`) | `living-room-01` |
-| `room_name` | `Living Room` |
-| `home_context_note` | `The sofa is on the right. A small dog often lies on the floor.` |
-| `reference_image_keys` | list of up to 3 photos of the normal room, e.g. `references/living-room-normal.jpg` (upload them to the bucket under `references/`) |
+Within a few seconds you should receive an alert (Telegram / Email / Webhook) or see the photo deleted if judged not a fall. Open the confirmation page to test **Confirm** and **False Positive**.
 
 ## Privacy
 
-- Photos are only taken when something *might* be wrong, never streamed to the cloud.
-- Photos judged not to be a fall are **deleted right away** (all frames in the burst); everything else is auto-deleted after 24 hours.
-- The region defaults to `ca-central-1` (Montreal) for Canadian data residency.
-- Logs do not contain photos, camera passwords, phone numbers, API keys, or tokens.
+- Photos are only captured when something *might* be wrong, never streamed to the cloud.
+- Photos judged not to be a fall are **deleted right away** (all frames in the burst); event snapshots auto-delete after 24 hours.
+- Confirmed false-positive photos are **only** saved to your private `artifacts/reference_images/false-positives/` folder when you explicitly click **False Positive** on the confirmation page (and you can delete them anytime).
+- Region defaults to `ca-central-1` (Montreal) for Canadian data residency.
+- Logs never contain photos, camera passwords, phone numbers, API keys, webhook URLs, or tokens.
 
 ## Known limitations
 

@@ -1,0 +1,11 @@
+[OpenFallGuard ALERT]
+Room / Device: {room_name} ({device_id})
+Frames Analyzed: {frames_analyzed}
+Confidence: {confidence_pct}
+Observation: {reason}
+
+Open to view snapshot(s), confirm or mark false positive, and CANCEL automated escalation (must click button within {wait_seconds}s):
+{ack_url}
+
+Note: Simply opening the link will NOT cancel the emergency alert.
+{disclaimer}

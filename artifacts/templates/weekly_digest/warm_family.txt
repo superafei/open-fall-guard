@@ -1,0 +1,10 @@
+家人们好，OpenFallGuard 来报个平安（{period_label}）：
+
+家里共有 {total_devices} 台守护设备，目前 {online_devices} 台运行正常。
+过去一周里，系统一共留意到 {total_screened} 次可疑画面，云端 AI 帮大家自动过滤掉了 {total_false_positives} 次日常误报，真正触发跌倒提醒 {total_confirmed_falls} 次，网络/供电中断记录 {total_offline_events} 次。
+
+各房间简况：
+{device_lines}
+
+祝家里长辈本周平平安安！
+{disclaimer}

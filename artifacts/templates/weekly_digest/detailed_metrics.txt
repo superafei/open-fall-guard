@@ -1,0 +1,15 @@
+=== OpenFallGuard Weekly Health & System Report ===
+Period: {period_label}
+Generated (UTC): {generated_at}
+
+[Summary]
+- Monitored Devices: {total_devices} (Online: {online_devices}, Offline: {offline_devices})
+- Total Local Triggers Screened: {total_screened}
+- Auto-Filtered False Positives: {total_false_positives}
+- Confirmed Fall Alerts Sent: {total_confirmed_falls}
+- Offline Incidents: {total_offline_events}
+
+[Per-Device Breakdown]
+{device_lines}
+
+{disclaimer}

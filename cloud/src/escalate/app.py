@@ -10,6 +10,29 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
+DISCLAIMER = (
+    "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
+)
+
+DEFAULT_VOICE_TEMPLATE = (
+    "{prefix}A possible fall was detected in {room_name}. {reason}. "
+    "Please check your alert message and contact your family member immediately. "
+    "Repeating: possible fall detected in {room_name}."
+)
+
+DEFAULT_FALLBACK_TEMPLATE = (
+    "[ESCALATED ALERT] {stage_note}\n"
+    "Room: {room_name}\n"
+    "Observation: {reason}\n"
+    "Please check immediately. (Configure AWS Voice, Twilio Voice, or Pushover Emergency "
+    "to enable phone calls or silent-mode-bypassing push alerts.)\n"
+    "{disclaimer}\n"
+)
+
+
+class _SafeFormatDict(dict):
+    def __missing__(self, key):
+        return "{" + key + "}"
 
 
 def _get_clients():
@@ -19,7 +42,31 @@ def _get_clients():
         boto3.resource("dynamodb"),
         boto3.client("pinpoint-sms-voice-v2"),
         boto3.client("sns"),
+        boto3.client("s3"),
     )
+
+
+def _unpack_clients(clients):
+    if clients is None:
+        return _get_clients()
+    if len(clients) == 3:
+        ddb, voice, sns = clients
+        return ddb, voice, sns, None
+    return clients
+
+
+def _load_template(s3_client, bucket: str, rel_path: str, default_text: str) -> str:
+    if s3_client and bucket:
+        try:
+            obj = s3_client.get_object(Bucket=bucket, Key=f"artifacts/templates/{rel_path}")
+            body = obj.get("Body")
+            if body is not None:
+                text = body.read().decode("utf-8").strip()
+                if text:
+                    return text
+        except Exception:
+            pass
+    return default_text.strip()
 
 
 def _default_http_post(url: str, form_data: dict, headers: dict = None, timeout: float = 10.0) -> tuple:
@@ -32,7 +79,7 @@ def _default_http_post(url: str, form_data: dict, headers: dict = None, timeout:
         return getattr(resp, "status", 200), resp.read().decode("utf-8", errors="replace")
 
 
-def _build_voice_script(room_name: str, reason: str, is_backup: bool) -> str:
+def _build_voice_script(room_name: str, reason: str, is_backup: bool, template: str = DEFAULT_VOICE_TEMPLATE) -> str:
     safe_room = xml_escape(room_name)
     safe_reason = xml_escape(reason)
     prefix = (
@@ -40,10 +87,8 @@ def _build_voice_script(room_name: str, reason: str, is_backup: bool) -> str:
         if is_backup
         else "Urgent alert from Open Fall Guard. "
     )
-    return (
-        f"{prefix}A possible fall was detected in {safe_room}. "
-        f"{safe_reason}. Please check your alert message and contact your family member immediately. "
-        f"Repeating: possible fall detected in {safe_room}."
+    return template.format_map(
+        _SafeFormatDict(prefix=prefix, room_name=safe_room, reason=safe_reason)
     )
 
 
@@ -121,13 +166,14 @@ def _voice_driver_ready(voice_provider: str, orig_phone: str, twilio_sid: str, t
 
 
 def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http_post=None) -> dict:
-    dynamodb_resource, voice_client, sns_client = clients or _get_clients()
+    dynamodb_resource, voice_client, sns_client, s3_client = _unpack_clients(clients)
     post_fn = http_post or _default_http_post
 
     normalized_stage = "backup" if str(stage).lower() == "backup" else "primary"
     is_backup = normalized_stage == "backup"
 
     table_name = os.environ.get("EVENTS_TABLE", "")
+    bucket = os.environ.get("EVENTS_BUCKET", "").strip()
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
     voice_provider = os.environ.get("VOICE_PROVIDER", "aws").strip().lower() or "aws"
@@ -197,7 +243,8 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
     triggered_channels = []
 
     if dest_phone and voice_ready:
-        script = _build_voice_script(room_name, reason, is_backup=is_backup)
+        voice_template = _load_template(s3_client, bucket, "alerts/escalation_voice.txt", DEFAULT_VOICE_TEMPLATE)
+        script = _build_voice_script(room_name, reason, is_backup=is_backup, template=voice_template)
         try:
             if voice_provider == "twilio":
                 _place_twilio_voice_call(post_fn, twilio_sid, twilio_token, twilio_from, dest_phone, script)
@@ -271,17 +318,24 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
             if is_backup
             else "No human acknowledgement was received before escalation."
         )
+        fallback_template = _load_template(
+            s3_client,
+            bucket,
+            "alerts/escalation_fallback.txt",
+            DEFAULT_FALLBACK_TEMPLATE,
+        )
+        message = fallback_template.format_map(
+            _SafeFormatDict(
+                stage_note=stage_note,
+                room_name=room_name,
+                reason=reason,
+                disclaimer=DISCLAIMER,
+            )
+        )
         sns_client.publish(
             TopicArn=alert_topic_arn,
             Subject=f"{subject_prefix}: {room_name}",
-            Message=(
-                f"[ESCALATED ALERT] {stage_note}\n"
-                f"Room: {room_name}\n"
-                f"Observation: {reason}\n"
-                f"Please check immediately. (Configure AWS Voice, Twilio Voice, or Pushover Emergency "
-                f"to enable phone calls or silent-mode-bypassing push alerts.)\n"
-                f"Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
-            ),
+            Message=message,
         )
     logger.info("Escalation fallback SNS published event_id=%s stage=%s", event_id, normalized_stage)
     return {
@@ -294,6 +348,7 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
 
 
 def lambda_handler(event, context):
-    event_id = event.get("event_id", "")
-    stage = event.get("stage", "primary")
+    payload = event or {}
+    event_id = payload.get("event_id", "")
+    stage = payload.get("stage", "primary")
     return check_and_escalate(event_id, stage=stage)

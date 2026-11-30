@@ -1,0 +1,1 @@
+{prefix}A possible fall was detected in {room_name}. {reason}. Please check your alert message and contact your family member immediately. Repeating: possible fall detected in {room_name}.

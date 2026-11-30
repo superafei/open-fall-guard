@@ -1,20 +1,157 @@
+from datetime import datetime, timezone
 import hmac
 import json
 import logging
 import os
 import re
 import time
+import urllib.request
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+DISCLAIMER = (
+    "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
+)
+
+DEFAULT_OFFLINE_TEMPLATE = (
+    "[OpenFallGuard OFFLINE ALERT]\n"
+    "Your home box for {room_name} ({device_id}) has not checked in for "
+    "{silent_minutes} minutes (threshold: {timeout_minutes} minutes).\n"
+    "Please check the home box power, internet connection, or Docker container.\n"
+    "{disclaimer}\n"
+)
+
+DEFAULT_RECOVERY_TEMPLATE = (
+    "[OpenFallGuard RECOVERY]\n"
+    "Your home box for {room_name} ({device_id}) is back online and sending heartbeats normally.\n"
+    "{disclaimer}\n"
+)
+
+WEEKLY_DIGEST_TEMPLATES = {
+    "concise": (
+        "[OpenFallGuard 每周健康简报 / Weekly Digest] ({period_label})\n"
+        "设备在线状态：{online_devices}/{total_devices} 在线\n"
+        "本周本地初筛：{total_screened} 次 | AI 自动过滤误报：{total_false_positives} 次 | "
+        "确认告警：{total_confirmed_falls} 次 | 离线次数：{total_offline_events} 次\n"
+        "{device_lines}\n\n"
+        "{disclaimer}\n"
+    ),
+    "warm_family": (
+        "家人们好，OpenFallGuard 来报个平安（{period_label}）：\n\n"
+        "家里共有 {total_devices} 台守护设备，目前 {online_devices} 台运行正常。\n"
+        "过去一周里，系统一共留意到 {total_screened} 次可疑画面，云端 AI 帮大家自动过滤掉了 "
+        "{total_false_positives} 次日常误报，真正触发跌倒提醒 {total_confirmed_falls} 次，"
+        "网络/供电中断记录 {total_offline_events} 次。\n\n"
+        "各房间简况：\n"
+        "{device_lines}\n\n"
+        "祝家里长辈本周平平安安！\n"
+        "{disclaimer}\n"
+    ),
+    "detailed_metrics": (
+        "=== OpenFallGuard Weekly Health & System Report ===\n"
+        "Period: {period_label}\n"
+        "Generated (UTC): {generated_at}\n\n"
+        "[Summary]\n"
+        "- Monitored Devices: {total_devices} (Online: {online_devices}, Offline: {offline_devices})\n"
+        "- Total Local Triggers Screened: {total_screened}\n"
+        "- Auto-Filtered False Positives: {total_false_positives}\n"
+        "- Confirmed Fall Alerts Sent: {total_confirmed_falls}\n"
+        "- Offline Incidents: {total_offline_events}\n\n"
+        "[Per-Device Breakdown]\n"
+        "{device_lines}\n\n"
+        "{disclaimer}\n"
+    ),
+}
+
+
+class _SafeFormatDict(dict):
+    def __missing__(self, key):
+        return "{" + key + "}"
 
 
 def _get_clients():
     import boto3
 
-    return boto3.resource("dynamodb"), boto3.client("sns")
+    return boto3.resource("dynamodb"), boto3.client("sns"), boto3.client("s3")
+
+
+def _unpack_clients(clients):
+    if clients is None:
+        return _get_clients()
+    if len(clients) == 2:
+        ddb, sns = clients
+        return ddb, sns, None
+    return clients
+
+
+def _default_http_request(url: str, body: bytes, content_type: str, timeout: float = 8.0) -> tuple:
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return getattr(resp, "status", 200), resp.read().decode("utf-8", errors="replace")
+
+
+def _load_template(s3_client, bucket: str, rel_path: str, default_text: str) -> str:
+    if s3_client and bucket:
+        try:
+            obj = s3_client.get_object(Bucket=bucket, Key=f"artifacts/templates/{rel_path}")
+            body = obj.get("Body")
+            if body is not None:
+                text = body.read().decode("utf-8").strip()
+                if text:
+                    return text
+        except Exception:
+            pass
+    return default_text.strip()
+
+
+def _notify_chat_channels(http_request, event_type: str, title: str, message: str) -> dict:
+    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+
+    telegram_sent = False
+    webhook_sent = False
+
+    if telegram_token and telegram_chat_id:
+        try:
+            http_request(
+                f"https://api.telegram.org/bot{telegram_token}/sendMessage",
+                json.dumps({"chat_id": telegram_chat_id, "text": message}, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+            )
+            telegram_sent = True
+        except Exception as exc:
+            logger.warning("Telegram notice failed event_type=%s error=%s", event_type, type(exc).__name__)
+
+    if webhook_url:
+        try:
+            payload = {
+                "event_type": event_type,
+                "title": title,
+                "message": message,
+                "text": message,
+                "content": message,
+                "timestamp": int(time.time()),
+            }
+            http_request(
+                webhook_url,
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                "application/json",
+            )
+            webhook_sent = True
+        except Exception as exc:
+            logger.warning("Webhook notice failed event_type=%s error=%s", event_type, type(exc).__name__)
+
+    return {"telegram_sent": telegram_sent, "webhook_sent": webhook_sent}
 
 
 def _json_response(status_code: int, payload: dict) -> dict:
@@ -38,15 +175,31 @@ def _extract_header(headers: dict, name: str) -> str:
     return ""
 
 
+def _scan_all_devices(table) -> list:
+    items = []
+    scan_kwargs = {}
+    while True:
+        resp = table.scan(**scan_kwargs)
+        items.extend(resp.get("Items", []) or [])
+        last_key = resp.get("LastEvaluatedKey")
+        if not last_key:
+            break
+        scan_kwargs["ExclusiveStartKey"] = last_key
+    return items
+
+
 def handle_heartbeat_ping(
     device_id: str,
     provided_key: str,
     clients=None,
+    http_request=None,
     now: int = None,
 ) -> dict:
-    dynamodb_resource, sns_client = clients or _get_clients()
+    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("DEVICES_TABLE", "")
+    bucket = os.environ.get("EVENTS_BUCKET", "").strip()
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     expected_key = os.environ.get("HEARTBEAT_API_KEY", "").strip()
 
@@ -67,21 +220,20 @@ def handle_heartbeat_ping(
 
     table.update_item(
         Key={"device_id": device_id},
-        UpdateExpression="SET last_heartbeat_at = :ts, offline_alert_sent = :false",
-        ExpressionAttributeValues={":ts": ts, ":false": False},
+        UpdateExpression="SET last_heartbeat_at = :ts, offline_alert_sent = :false ADD weekly_heartbeats :one",
+        ExpressionAttributeValues={":ts": ts, ":false": False, ":one": 1},
     )
     logger.info("Heartbeat recorded device_id=%s recovered=%s", device_id, was_offline_alerted)
 
-    if was_offline_alerted and alert_topic_arn:
-        sns_client.publish(
-            TopicArn=alert_topic_arn,
-            Subject=f"Home Box Back Online: {room_name}",
-            Message=(
-                f"[OpenFallGuard RECOVERY]\n"
-                f"Your home box for {room_name} ({device_id}) is back online and sending heartbeats normally.\n"
-                f"Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
-            ),
+    if was_offline_alerted:
+        template = _load_template(s3_client, bucket, "alerts/recovery_alert.txt", DEFAULT_RECOVERY_TEMPLATE)
+        message = template.format_map(
+            _SafeFormatDict(room_name=room_name, device_id=device_id, disclaimer=DISCLAIMER)
         )
+        subject = f"Home Box Back Online: {room_name}"
+        if alert_topic_arn:
+            sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+        _notify_chat_channels(req_fn, "home_box_recovery", subject, message)
 
     return _json_response(
         200,
@@ -94,28 +246,24 @@ def handle_heartbeat_ping(
     )
 
 
-def check_offline_devices(clients=None, now: int = None) -> dict:
-    dynamodb_resource, sns_client = clients or _get_clients()
+def check_offline_devices(clients=None, http_request=None, now: int = None) -> dict:
+    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("DEVICES_TABLE", "")
+    bucket = os.environ.get("EVENTS_BUCKET", "").strip()
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     timeout_minutes = max(1, int(os.environ.get("HEARTBEAT_TIMEOUT_MINUTES", "60")))
     timeout_seconds = timeout_minutes * 60
     ts = int(time.time()) if now is None else int(now)
 
     table = dynamodb_resource.Table(table_name)
-    items = []
-    scan_kwargs = {}
-    while True:
-        resp = table.scan(**scan_kwargs)
-        items.extend(resp.get("Items", []) or [])
-        last_key = resp.get("LastEvaluatedKey")
-        if not last_key:
-            break
-        scan_kwargs["ExclusiveStartKey"] = last_key
+    items = _scan_all_devices(table)
 
     checked = 0
     alerted = []
+    offline_template = None
+
     for item in items:
         last_hb = item.get("last_heartbeat_at")
         if last_hb is None:
@@ -129,27 +277,165 @@ def check_offline_devices(clients=None, now: int = None) -> dict:
 
         if silent_seconds > timeout_seconds and not already_alerted:
             silent_minutes = max(1, silent_seconds // 60)
-            if alert_topic_arn:
-                sns_client.publish(
-                    TopicArn=alert_topic_arn,
-                    Subject=f"Home Box Offline: {room_name}",
-                    Message=(
-                        f"[OpenFallGuard OFFLINE ALERT]\n"
-                        f"Your home box for {room_name} ({device_id}) has not checked in for "
-                        f"{silent_minutes} minutes (threshold: {timeout_minutes} minutes).\n"
-                        f"Please check the home box power, internet connection, or Docker container.\n"
-                        f"Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
-                    ),
+            if offline_template is None:
+                offline_template = _load_template(
+                    s3_client,
+                    bucket,
+                    "alerts/offline_alert.txt",
+                    DEFAULT_OFFLINE_TEMPLATE,
                 )
+            message = offline_template.format_map(
+                _SafeFormatDict(
+                    room_name=room_name,
+                    device_id=device_id,
+                    silent_minutes=silent_minutes,
+                    timeout_minutes=timeout_minutes,
+                    disclaimer=DISCLAIMER,
+                )
+            )
+            subject = f"Home Box Offline: {room_name}"
+            if alert_topic_arn:
+                sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+            _notify_chat_channels(req_fn, "home_box_offline", subject, message)
             table.update_item(
                 Key={"device_id": device_id},
-                UpdateExpression="SET offline_alert_sent = :true, offline_alerted_at = :ts",
-                ExpressionAttributeValues={":true": True, ":ts": ts},
+                UpdateExpression=(
+                    "SET offline_alert_sent = :true, offline_alerted_at = :ts ADD weekly_offline_events :one"
+                ),
+                ExpressionAttributeValues={":true": True, ":ts": ts, ":one": 1},
             )
             alerted.append(device_id)
             logger.warning("Offline alert sent device_id=%s silent_minutes=%d", device_id, silent_minutes)
 
     return {"checked": checked, "alerted": alerted}
+
+
+def send_weekly_digest(
+    template_name: str = None,
+    clients=None,
+    http_request=None,
+    now: int = None,
+) -> dict:
+    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    req_fn = http_request or _default_http_request
+
+    selected = (
+        template_name
+        if template_name is not None
+        else os.environ.get("WEEKLY_DIGEST_TEMPLATE", "concise")
+    ).strip()
+
+    if not selected or selected.lower() in {"off", "none", "disabled"}:
+        logger.info("Weekly digest disabled")
+        return {"action": "weekly_digest_disabled"}
+
+    if not TEMPLATE_NAME_RE.match(selected):
+        logger.warning("Invalid weekly digest template name; falling back to concise")
+        selected = "concise"
+
+    table_name = os.environ.get("DEVICES_TABLE", "")
+    bucket = os.environ.get("EVENTS_BUCKET", "").strip()
+    alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
+    timeout_minutes = max(1, int(os.environ.get("HEARTBEAT_TIMEOUT_MINUTES", "60")))
+    timeout_seconds = timeout_minutes * 60
+    ts = int(time.time()) if now is None else int(now)
+
+    table = dynamodb_resource.Table(table_name)
+    items = _scan_all_devices(table)
+
+    total_devices = len(items)
+    online_devices = 0
+    offline_devices = 0
+    total_screened = 0
+    total_false_positives = 0
+    total_confirmed_falls = 0
+    total_offline_events = 0
+    device_lines = []
+
+    for item in items:
+        device_id = str(item.get("device_id", "unknown-device"))
+        room_name = str(item.get("room_name", device_id))
+        last_hb = item.get("last_heartbeat_at")
+        screened = int(item.get("weekly_screened", 0) or 0)
+        false_positives = int(item.get("weekly_false_positives", 0) or 0)
+        confirmed = int(item.get("weekly_confirmed_falls", 0) or 0)
+        offline_cnt = int(item.get("weekly_offline_events", 0) or 0)
+
+        total_screened += screened
+        total_false_positives += false_positives
+        total_confirmed_falls += confirmed
+        total_offline_events += offline_cnt
+
+        if last_hb is None:
+            status_label = "未开启心跳 / No heartbeat"
+            online_devices += 1
+        elif (ts - int(last_hb)) <= timeout_seconds and not item.get("offline_alert_sent", False):
+            status_label = "在线 / Online"
+            online_devices += 1
+        else:
+            status_label = "离线 / Offline"
+            offline_devices += 1
+
+        device_lines.append(
+            f"- {room_name} ({device_id}): {status_label} | "
+            f"初筛 {screened} / 误报过滤 {false_positives} / 确认告警 {confirmed} / 离线 {offline_cnt}"
+        )
+
+    if not device_lines:
+        device_lines.append("- 暂无已记录设备（小主机上传或上报心跳后将自动显示）")
+
+    end_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+    start_dt = datetime.fromtimestamp(ts - 7 * 86400, tz=timezone.utc)
+    period_label = f"{start_dt.strftime('%Y-%m-%d')} ~ {end_dt.strftime('%Y-%m-%d')}"
+    generated_at = end_dt.strftime("%Y-%m-%d %H:%M UTC")
+
+    default_tpl = WEEKLY_DIGEST_TEMPLATES.get(selected, WEEKLY_DIGEST_TEMPLATES["concise"])
+    tpl_text = _load_template(s3_client, bucket, f"weekly_digest/{selected}.txt", default_tpl)
+
+    message = tpl_text.format_map(
+        _SafeFormatDict(
+            period_label=period_label,
+            generated_at=generated_at,
+            total_devices=total_devices,
+            online_devices=online_devices,
+            offline_devices=offline_devices,
+            total_screened=total_screened,
+            total_false_positives=total_false_positives,
+            total_confirmed_falls=total_confirmed_falls,
+            total_offline_events=total_offline_events,
+            device_lines="\n".join(device_lines),
+            disclaimer=DISCLAIMER,
+        )
+    )
+
+    subject = f"OpenFallGuard Weekly Health Digest ({period_label})"
+    if alert_topic_arn:
+        sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+    chat_result = _notify_chat_channels(req_fn, "weekly_digest", subject, message)
+
+    # Reset weekly counters cleanly for the next 7-day window
+    for item in items:
+        device_id = item.get("device_id")
+        if not device_id:
+            continue
+        table.update_item(
+            Key={"device_id": device_id},
+            UpdateExpression=(
+                "SET weekly_screened = :zero, weekly_false_positives = :zero, "
+                "weekly_confirmed_falls = :zero, weekly_offline_events = :zero, "
+                "weekly_heartbeats = :zero, last_digest_at = :ts"
+            ),
+            ExpressionAttributeValues={":zero": 0, ":ts": ts},
+        )
+
+    logger.info("Weekly digest sent template=%s devices=%d", selected, total_devices)
+    return {
+        "action": "weekly_digest_sent",
+        "template": selected,
+        "devices": total_devices,
+        "message": message,
+        **chat_result,
+    }
 
 
 def lambda_handler(event, context):
@@ -158,5 +444,8 @@ def lambda_handler(event, context):
         device_id = (payload.get("pathParameters") or {}).get("device_id", "")
         provided_key = _extract_header(payload.get("headers") or {}, "x-heartbeat-key")
         return handle_heartbeat_ping(device_id, provided_key)
+
+    if str(payload.get("mode", "")).strip().lower() == "weekly_digest":
+        return send_weekly_digest()
 
     return check_offline_devices()
