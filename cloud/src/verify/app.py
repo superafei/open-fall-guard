@@ -317,7 +317,7 @@ def _send_telegram_fall_alert(
         return False
     base = f"https://api.telegram.org/bot{bot_token}"
     try:
-        caption = f"🚨 跌倒提醒：{room_name}（置信度 {confidence:.0%}）\nAI 观察：{reason}"
+        caption = f"🚨 Fall Alert: {room_name} (Confidence {confidence:.0%})\nAI observation: {reason}"
         if len(event_frames) == 1:
             body, content_type = _encode_multipart(
                 {"chat_id": chat_id, "caption": caption},
@@ -331,7 +331,7 @@ def _send_telegram_fall_alert(
                 attach_name = f"frame{idx}"
                 item = {"type": "photo", "media": f"attach://{attach_name}"}
                 if idx == 0:
-                    item["caption"] = f"{caption}\n（连续 {len(event_frames)} 帧）"
+                    item["caption"] = f"{caption}\n({len(event_frames)} sequential frames)"
                 media.append(item)
                 files.append((attach_name, f"{attach_name}.jpg", "image/jpeg", frame_bytes))
             body, content_type = _encode_multipart(
@@ -343,14 +343,14 @@ def _send_telegram_fall_alert(
         msg_payload = {
             "chat_id": chat_id,
             "text": (
-                f"请在 {wait_seconds} 秒内点击下方按钮确认或标记误报，以取消自动外呼：\n"
-                f"{DISCLAIMER}"
+                f"Click the button below within {wait_seconds}s to confirm or mark as false positive "
+                f"and cancel automated escalation:\n{DISCLAIMER}"
             ),
         }
         if ack_url.startswith("http"):
             msg_payload["reply_markup"] = {
                 "inline_keyboard": [
-                    [{"text": "👁 查看并确认 / 标记误报", "url": ack_url}]
+                    [{"text": "👁 View & Confirm / Mark False Positive", "url": ack_url}]
                 ]
             }
         http_request(

@@ -609,12 +609,12 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             http_calls.append((url, json.loads(body.decode("utf-8"))))
             return 200, '{"ok": true}'
 
-        # 1. GET page shows both "已确认" and "误报" options + exact consent hint
+        # 1. GET page shows both Confirm and False Positive options + consent hint in English
         get_resp = ack_app.handle_ack_request("GET", "evt_fp", "tok-fp", clients=(ddb, s3), http_request=fake_http)
         self.assertEqual(get_resp["statusCode"], 200)
         self.assertIn("value='confirm'", get_resp["body"])
         self.assertIn("value='false_positive'", get_resp["body"])
-        self.assertIn("授权后，这些确认误报的图片将用于更好地训练您的模型，因为我们会将其放入调用的 prompt 中", get_resp["body"])
+        self.assertIn("confirmed false-positive images will be used to better improve your model", get_resp["body"])
         s3.put_object.assert_not_called()
         self.assertEqual(len(http_calls), 0)
 
@@ -628,7 +628,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             http_request=fake_http,
         )
         self.assertEqual(post_resp["statusCode"], 200)
-        self.assertIn("已标记为误报", post_resp["body"])
+        self.assertIn("Marked as False Positive", post_resp["body"])
         s3.put_object.assert_called_once()
         saved_key = s3.put_object.call_args.kwargs["Key"]
         self.assertTrue(saved_key.startswith("artifacts/reference_images/false-positives/living-room-01/"))
@@ -642,7 +642,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
 
         # Family group Telegram + Webhook closure notices sent
         self.assertEqual(len(http_calls), 2)
-        self.assertIn("已标记为误报", http_calls[0][1]["text"])
+        self.assertIn("Marked as False Positive", http_calls[0][1]["text"])
         self.assertEqual(http_calls[1][1]["event_type"], "ack_false_positive")
 
         # Base64 form body parsing in lambda_handler
@@ -704,9 +704,9 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         )
         self.assertEqual(res_warm["action"], "weekly_digest_sent")
         self.assertEqual(res_warm["template"], "warm_family")
-        self.assertIn("家人们好", res_warm["message"])
-        self.assertIn("15 次可疑画面", res_warm["message"])
-        self.assertIn("14 次日常误报", res_warm["message"])
+        self.assertIn("Hello family", res_warm["message"])
+        self.assertIn("screened 15 potential moment(s)", res_warm["message"])
+        self.assertIn("filtered out 14 everyday false positive(s)", res_warm["message"])
         self.assertTrue(res_warm["telegram_sent"])
         self.assertTrue(res_warm["webhook_sent"])
         sns.publish.assert_called_once()

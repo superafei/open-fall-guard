@@ -33,22 +33,22 @@ DEFAULT_RECOVERY_TEMPLATE = (
 
 WEEKLY_DIGEST_TEMPLATES = {
     "concise": (
-        "[OpenFallGuard 每周健康简报 / Weekly Digest] ({period_label})\n"
-        "设备在线状态：{online_devices}/{total_devices} 在线\n"
-        "本周本地初筛：{total_screened} 次 | AI 自动过滤误报：{total_false_positives} 次 | "
-        "确认告警：{total_confirmed_falls} 次 | 离线次数：{total_offline_events} 次\n"
+        "[OpenFallGuard Weekly Health Digest] ({period_label})\n"
+        "Devices online: {online_devices}/{total_devices}\n"
+        "Screened locally: {total_screened} | AI-filtered false positives: {total_false_positives} | "
+        "Confirmed alerts: {total_confirmed_falls} | Offline events: {total_offline_events}\n"
         "{device_lines}\n\n"
         "{disclaimer}\n"
     ),
     "warm_family": (
-        "家人们好，OpenFallGuard 来报个平安（{period_label}）：\n\n"
-        "家里共有 {total_devices} 台守护设备，目前 {online_devices} 台运行正常。\n"
-        "过去一周里，系统一共留意到 {total_screened} 次可疑画面，云端 AI 帮大家自动过滤掉了 "
-        "{total_false_positives} 次日常误报，真正触发跌倒提醒 {total_confirmed_falls} 次，"
-        "网络/供电中断记录 {total_offline_events} 次。\n\n"
-        "各房间简况：\n"
+        "Hello family — here is your weekly check-in from OpenFallGuard ({period_label}):\n\n"
+        "{online_devices} of {total_devices} monitored home box(es) are online and running smoothly.\n"
+        "Over the past week, the system screened {total_screened} potential moment(s), "
+        "automatically filtered out {total_false_positives} everyday false positive(s), "
+        "sent {total_confirmed_falls} confirmed fall alert(s), and recorded {total_offline_events} offline event(s).\n\n"
+        "Room summary:\n"
         "{device_lines}\n\n"
-        "祝家里长辈本周平平安安！\n"
+        "Wishing everyone at home a safe and peaceful week ahead!\n"
         "{disclaimer}\n"
     ),
     "detailed_metrics": (
@@ -367,22 +367,22 @@ def send_weekly_digest(
         total_offline_events += offline_cnt
 
         if last_hb is None:
-            status_label = "未开启心跳 / No heartbeat"
+            status_label = "No heartbeat enabled"
             online_devices += 1
         elif (ts - int(last_hb)) <= timeout_seconds and not item.get("offline_alert_sent", False):
-            status_label = "在线 / Online"
+            status_label = "Online"
             online_devices += 1
         else:
-            status_label = "离线 / Offline"
+            status_label = "Offline"
             offline_devices += 1
 
         device_lines.append(
             f"- {room_name} ({device_id}): {status_label} | "
-            f"初筛 {screened} / 误报过滤 {false_positives} / 确认告警 {confirmed} / 离线 {offline_cnt}"
+            f"screened {screened} / filtered {false_positives} / confirmed {confirmed} / offline {offline_cnt}"
         )
 
     if not device_lines:
-        device_lines.append("- 暂无已记录设备（小主机上传或上报心跳后将自动显示）")
+        device_lines.append("- No devices recorded yet (devices appear automatically after uploading or sending a heartbeat)")
 
     end_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
     start_dt = datetime.fromtimestamp(ts - 7 * 86400, tz=timezone.utc)

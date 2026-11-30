@@ -1,6 +1,6 @@
-[OpenFallGuard 每周健康简报 / Weekly Digest] ({period_label})
-设备在线状态：{online_devices}/{total_devices} 在线
-本周本地初筛：{total_screened} 次 | AI 自动过滤误报：{total_false_positives} 次 | 确认告警：{total_confirmed_falls} 次 | 离线次数：{total_offline_events} 次
+[OpenFallGuard Weekly Health Digest] ({period_label})
+Devices online: {online_devices}/{total_devices}
+Screened locally: {total_screened} | AI-filtered false positives: {total_false_positives} | Confirmed alerts: {total_confirmed_falls} | Offline events: {total_offline_events}
 {device_lines}
 
 {disclaimer}

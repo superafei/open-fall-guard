@@ -14,17 +14,14 @@ logger.setLevel(logging.INFO)
 
 ACKABLE_STATUSES = {"PENDING", "ESCALATED_PRIMARY"}
 SAFE_DEVICE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
-FALSE_POSITIVE_HINT_ZH = (
-    "（授权后，这些确认误报的图片将用于更好地训练您的模型，因为我们会将其放入调用的 prompt 中。）"
-)
-FALSE_POSITIVE_HINT_EN = (
-    "(By choosing this option, you authorize saving this snapshot to your private reference folder "
-    "so it is included in future AI prompts to improve accuracy.)"
+FALSE_POSITIVE_HINT = (
+    "(Once authorized, these confirmed false-positive images will be used to better improve your model "
+    "by including them in future AI prompts.)"
 )
 DISCLAIMER_HTML = (
     "<p style='font-size:12px;color:#64748b;margin-top:20px;border-top:1px solid #e2e8f0;padding-top:10px;'>"
-    "声明 / Disclaimer: OpenFallGuard 仅为辅助性居家安全原型，不是医疗器械，不能替代专业护理或 911 紧急呼叫。"
-    " / Auxiliary home safety prototype only — not a medical device or replacement for emergency services (911)."
+    "Disclaimer: OpenFallGuard is an auxiliary home safety prototype only — NOT a medical device, "
+    "and must never replace professional care or emergency services (911)."
     "</p>"
 )
 
@@ -90,11 +87,11 @@ def _notify_family_closure(http_request, room_name: str, resolution: str, saved_
     webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
 
     if resolution == "FALSE_POSITIVE":
-        ref_note = "，误报截图已按授权归档用于优化后续 AI 提示词" if saved_ref else ""
-        text = f"ℹ️ 已标记为误报：{room_name} 告警已关闭，后续自动电话已取消{ref_note}。"
+        ref_note = " Snapshot archived to your AI reference folder as authorized." if saved_ref else ""
+        text = f"ℹ️ Marked as False Positive: Alert for {room_name} is closed and pending automated calls are cancelled.{ref_note}"
         event_type = "ack_false_positive"
     else:
-        text = f"✅ 已确认：{room_name} 跌倒告警已由家人处理，后续自动电话已取消。"
+        text = f"✅ Confirmed: Fall alert for {room_name} was handled by family and pending automated calls are cancelled."
         event_type = "ack_confirmed"
 
     if telegram_token and telegram_chat_id:
@@ -204,17 +201,18 @@ def handle_ack_request(
             _notify_family_closure(req_fn, raw_room_name, resolution, saved_ref=bool(saved_ref_key))
 
         if resolution == "FALSE_POSITIVE":
-            title_text = f"已标记为误报：{room_name}"
+            title_text = f"Marked as False Positive: {room_name}"
             detail_html = (
-                "<p>当前状态：<strong>ACKED（误报）</strong>。系统已取消后续自动外呼电话。</p>"
+                "<p>Status: <strong>ACKED (False Positive)</strong>. Pending automated phone calls have been cancelled.</p>"
                 "<p style='padding:10px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;color:#166534;'>"
-                "感谢反馈！已按您的授权将该图片保存至您的专属 AI 参考图目录，后续识别时将作为参考放入 prompt，帮助减少同类误报。"
+                "Thank you for your feedback. As authorized, this snapshot has been saved to your private AI reference "
+                "folder and will be included in future AI prompts to help reduce similar false alarms."
                 "</p>"
             )
         else:
-            title_text = f"已确认：{room_name}"
+            title_text = f"Confirmed: {room_name}"
             detail_html = (
-                f"<p>当前状态：<strong>{html.escape(status)}</strong>。系统已取消后续自动外呼电话。</p>"
+                f"<p>Status: <strong>{html.escape(status)}</strong>. Pending automated phone calls have been cancelled.</p>"
             )
 
         return _html_response(
@@ -223,7 +221,7 @@ def handle_ack_request(
             f"<style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px;color:#0f172a;}}</style></head>"
             f"<body><h2>{title_text}</h2>"
             f"{detail_html}"
-            f"<p>AI 判断摘要：{reason}</p>{DISCLAIMER_HTML}</body></html>",
+            f"<p>AI observation: {reason}</p>{DISCLAIMER_HTML}</body></html>",
         )
 
     # GET: display snapshot(s) + POST buttons (safe against Apple Mail / Outlook link prefetchers)
@@ -248,7 +246,7 @@ def handle_ack_request(
     safe_action = html.escape(f"?token={token}")
     primary_notice = (
         "<p style='padding:10px;background:#fef3c7;border-radius:6px;color:#92400e;'>"
-        "主联系人外呼已触发；点击下方按钮可取消备用联系人外呼。 / Primary escalation triggered; click below to cancel backup contact escalation."
+        "Primary contact escalation was triggered; click a button below to cancel backup contact escalation."
         "</p>"
         if status == "ESCALATED_PRIMARY"
         else ""
@@ -261,22 +259,22 @@ def handle_ack_request(
             f"<input type='hidden' name='action' value='confirm'/>"
             f"<button type='submit' style='width:100%;padding:16px;font-size:18px;font-weight:700;"
             f"background:#1d4ed8;color:#fff;border:none;border-radius:8px;cursor:pointer;'>"
-            f"已确认（我已看到，取消自动电话） / Confirm &amp; Cancel Call</button></form>"
+            f"Confirm &amp; Cancel Call</button></form>"
             f"<form method='POST' action='{safe_action}'>"
             f"<input type='hidden' name='action' value='false_positive'/>"
             f"<button type='submit' style='width:100%;padding:14px;font-size:16px;font-weight:600;"
             f"background:#f8fafc;color:#0f172a;border:2px solid #94a3b8;border-radius:8px;cursor:pointer;'>"
-            f"误报（取消自动电话并授权优化 AI） / False Positive</button>"
+            f"False Positive (Cancel Call)</button>"
             f"<p style='font-size:13px;color:#475569;margin:8px 0 0 0;line-height:1.5;'>"
-            f"{html.escape(FALSE_POSITIVE_HINT_ZH)}<br/>{html.escape(FALSE_POSITIVE_HINT_EN)}</p>"
+            f"{html.escape(FALSE_POSITIVE_HINT)}</p>"
             f"</form>"
         )
     else:
         resolution_label = html.escape(str(item.get("ack_resolution", "")))
-        extra = f"（{resolution_label}）" if resolution_label else ""
+        extra = f" ({resolution_label})" if resolution_label else ""
         action_block = (
             f"<p style='padding:12px;background:#e2e8f0;border-radius:6px;'>"
-            f"当前状态：<strong>{html.escape(status)}</strong>{extra}（无需重复确认）</p>"
+            f"Status: <strong>{html.escape(status)}</strong>{extra} (already handled)</p>"
         )
 
     page = (
@@ -284,11 +282,13 @@ def handle_ack_request(
         f"<title>OpenFallGuard Alert</title>"
         f"<style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#0f172a;}}"
         f"img{{width:100%;border-radius:8px;border:1px solid #cbd5e1;margin:8px 0 14px 0;}}</style></head>"
-        f"<body><h2>跌倒告警确认：{room_name}</h2>"
-        f"<p><strong>AI 判断：</strong>{reason}</p>"
+        f"<body><h2>Fall Alert Confirmation: {room_name}</h2>"
+        f"<p><strong>AI observation:</strong> {reason}</p>"
         f"{images_html}"
         f"{action_block}"
-        f"<p style='font-size:13px;color:#475569;margin-top:14px;'>提示：仅打开本页面不会取消电话，必须点击上方按钮才会取消自动外呼。</p>"
+        f"<p style='font-size:13px;color:#475569;margin-top:14px;'>"
+        f"Note: Simply opening this page will NOT cancel the phone call. You must click a button above."
+        f"</p>"
         f"{DISCLAIMER_HTML}"
         f"</body></html>"
     )
