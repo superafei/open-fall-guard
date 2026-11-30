@@ -1,9 +1,15 @@
+import base64
 import logging
 import os
 import time
+import urllib.parse
+import urllib.request
+from xml.sax.saxutils import escape as xml_escape
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
 
 
 def _get_clients():
@@ -16,69 +22,278 @@ def _get_clients():
     )
 
 
-def check_and_escalate(event_id: str, clients=None) -> dict:
+def _default_http_post(url: str, form_data: dict, headers: dict = None, timeout: float = 10.0) -> tuple:
+    encoded = urllib.parse.urlencode(form_data).encode("utf-8")
+    req_headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=encoded, headers=req_headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return getattr(resp, "status", 200), resp.read().decode("utf-8", errors="replace")
+
+
+def _build_voice_script(room_name: str, reason: str, is_backup: bool) -> str:
+    safe_room = xml_escape(room_name)
+    safe_reason = xml_escape(reason)
+    prefix = (
+        "Urgent backup contact alert from Open Fall Guard. The primary contact has not acknowledged a fall alert. "
+        if is_backup
+        else "Urgent alert from Open Fall Guard. "
+    )
+    return (
+        f"{prefix}A possible fall was detected in {safe_room}. "
+        f"{safe_reason}. Please check your alert message and contact your family member immediately. "
+        f"Repeating: possible fall detected in {safe_room}."
+    )
+
+
+def _place_aws_voice_call(voice_client, dest_phone: str, orig_phone: str, script: str) -> None:
+    ssml = f"<speak>{script}</speak>"
+    voice_client.send_voice_message(
+        DestinationPhoneNumber=dest_phone,
+        OriginationIdentity=orig_phone,
+        MessageBody=ssml,
+        MessageBodyTextType="SSML",
+        VoiceId="JOANNA",
+    )
+
+
+def _place_twilio_voice_call(
+    http_post,
+    account_sid: str,
+    auth_token: str,
+    from_number: str,
+    dest_phone: str,
+    script: str,
+) -> None:
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json"
+    basic_auth = base64.b64encode(f"{account_sid}:{auth_token}".encode("utf-8")).decode("ascii")
+    twiml = f'<Response><Say voice="alice">{script}</Say></Response>'
+    status, _ = http_post(
+        url,
+        {"To": dest_phone, "From": from_number, "Twiml": twiml},
+        headers={"Authorization": f"Basic {basic_auth}"},
+    )
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"Twilio Voice API returned HTTP {status}")
+
+
+def _send_pushover_emergency(
+    http_post,
+    app_token: str,
+    user_key: str,
+    room_name: str,
+    reason: str,
+    is_backup: bool,
+    ack_url: str = "",
+    retry_seconds: int = 60,
+    expire_seconds: int = 600,
+) -> None:
+    title = f"OpenFallGuard BACKUP Alert: {room_name}" if is_backup else f"OpenFallGuard Fall Alert: {room_name}"
+    message = (
+        f"[BACKUP ESCALATION] Primary alert was not acknowledged for {room_name}. {reason}"
+        if is_backup
+        else f"Unacknowledged fall alert in {room_name}. {reason}"
+    )
+    payload = {
+        "token": app_token,
+        "user": user_key,
+        "title": title,
+        "message": message,
+        "priority": "2",
+        "retry": str(max(30, int(retry_seconds))),
+        "expire": str(min(10800, max(60, int(expire_seconds)))),
+        "sound": "persistent",
+    }
+    if ack_url:
+        payload["url"] = ack_url
+        payload["url_title"] = "View Snapshot & Acknowledge"
+
+    status, _ = http_post(PUSHOVER_API_URL, payload)
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"Pushover API returned HTTP {status}")
+
+
+def _voice_driver_ready(voice_provider: str, orig_phone: str, twilio_sid: str, twilio_token: str, twilio_from: str) -> bool:
+    if voice_provider == "twilio":
+        return bool(twilio_sid and twilio_token and twilio_from)
+    return bool(orig_phone)
+
+
+def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http_post=None) -> dict:
     dynamodb_resource, voice_client, sns_client = clients or _get_clients()
+    post_fn = http_post or _default_http_post
+
+    normalized_stage = "backup" if str(stage).lower() == "backup" else "primary"
+    is_backup = normalized_stage == "backup"
 
     table_name = os.environ.get("EVENTS_TABLE", "")
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
-    dest_phone = os.environ.get("EMERGENCY_PHONE_NUMBER", "").strip()
+    ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
+    voice_provider = os.environ.get("VOICE_PROVIDER", "aws").strip().lower() or "aws"
+    primary_phone = os.environ.get("EMERGENCY_PHONE_NUMBER", "").strip()
+    backup_phone = os.environ.get("BACKUP_EMERGENCY_PHONE_NUMBER", "").strip()
     orig_phone = os.environ.get("VOICE_ORIGINATION_NUMBER", "").strip()
+    twilio_sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    twilio_token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    twilio_from = os.environ.get("TWILIO_FROM_NUMBER", "").strip()
+    pushover_app_token = os.environ.get("PUSHOVER_APP_TOKEN", "").strip()
+    pushover_user_key = os.environ.get("PUSHOVER_USER_KEY", "").strip()
+    pushover_backup_user_key = os.environ.get("PUSHOVER_BACKUP_USER_KEY", "").strip()
+    pushover_retry = int(os.environ.get("PUSHOVER_RETRY_SECONDS", "60"))
+    pushover_expire = int(os.environ.get("PUSHOVER_EXPIRE_SECONDS", "600"))
 
     table = dynamodb_resource.Table(table_name)
     item = table.get_item(Key={"event_id": event_id}).get("Item")
     if not item:
-        logger.warning("Escalation skipped: event_id=%s not found", event_id)
-        return {"action": "event_not_found", "event_id": event_id}
+        logger.warning("Escalation skipped: event_id=%s stage=%s not found", event_id, normalized_stage)
+        return {
+            "action": "event_not_found",
+            "event_id": event_id,
+            "stage": normalized_stage,
+            "should_continue_to_backup": False,
+        }
 
     status = str(item.get("status", "PENDING"))
-    if status != "PENDING":
-        logger.info("Escalation cancelled: event_id=%s already status=%s", event_id, status)
-        return {"action": "cancelled_by_ack", "event_id": event_id, "status": status}
+    allowed_statuses = {"PENDING", "ESCALATED_PRIMARY"} if is_backup else {"PENDING"}
+    if status not in allowed_statuses:
+        logger.info("Escalation cancelled: event_id=%s stage=%s already status=%s", event_id, normalized_stage, status)
+        return {
+            "action": "cancelled_by_ack",
+            "event_id": event_id,
+            "stage": normalized_stage,
+            "status": status,
+            "should_continue_to_backup": False,
+        }
 
     room_name = str(item.get("room_name", "the room"))
     reason = str(item.get("reason", "a suspected fall was detected"))
+    ack_token = str(item.get("ack_token", ""))
+    ack_url = f"{ack_api_base}/events/{event_id}?token={ack_token}" if (ack_api_base and ack_token) else ""
 
-    table.update_item(
-        Key={"event_id": event_id},
-        UpdateExpression="SET #s = :esc, escalated_at = :ts",
-        ExpressionAttributeNames={"#s": "status"},
-        ExpressionAttributeValues={":esc": "ESCALATED", ":ts": int(time.time())},
-    )
+    voice_ready = _voice_driver_ready(voice_provider, orig_phone, twilio_sid, twilio_token, twilio_from)
+    has_backup = bool((backup_phone and voice_ready) or (pushover_app_token and pushover_backup_user_key))
 
-    if dest_phone and orig_phone:
-        ssml = (
-            "<speak>"
-            f"Urgent alert from Open Fall Guard. A possible fall was detected in {room_name}. "
-            f"{reason}. Please check your alert message and contact your family member immediately. "
-            f"Repeating: possible fall detected in {room_name}."
-            "</speak>"
+    now = int(time.time())
+    if is_backup:
+        table.update_item(
+            Key={"event_id": event_id},
+            UpdateExpression="SET #s = :esc, backup_escalated_at = :ts",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":esc": "ESCALATED_BACKUP", ":ts": now},
         )
-        voice_client.send_voice_message(
-            DestinationPhoneNumber=dest_phone,
-            OriginationIdentity=orig_phone,
-            MessageBody=ssml,
-            MessageBodyTextType="SSML",
-            VoiceId="JOANNA",
+    else:
+        next_status = "ESCALATED_PRIMARY" if has_backup else "ESCALATED"
+        table.update_item(
+            Key={"event_id": event_id},
+            UpdateExpression="SET #s = :esc, escalated_at = :ts",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":esc": next_status, ":ts": now},
         )
-        logger.info("Outbound emergency voice call triggered for event_id=%s", event_id)
-        return {"action": "voice_call_placed", "event_id": event_id}
 
-    # Fallback if voice numbers are not configured yet
+    dest_phone = backup_phone if is_backup else primary_phone
+    target_pushover_key = pushover_backup_user_key if is_backup else pushover_user_key
+
+    triggered_channels = []
+
+    if dest_phone and voice_ready:
+        script = _build_voice_script(room_name, reason, is_backup=is_backup)
+        try:
+            if voice_provider == "twilio":
+                _place_twilio_voice_call(post_fn, twilio_sid, twilio_token, twilio_from, dest_phone, script)
+                triggered_channels.append("twilio_voice")
+            else:
+                _place_aws_voice_call(voice_client, dest_phone, orig_phone, script)
+                triggered_channels.append("aws_voice")
+            logger.info(
+                "Outbound emergency voice call triggered event_id=%s stage=%s provider=%s",
+                event_id,
+                normalized_stage,
+                voice_provider,
+            )
+        except Exception as exc:
+            logger.error(
+                "Voice call failed event_id=%s stage=%s provider=%s error=%s",
+                event_id,
+                normalized_stage,
+                voice_provider,
+                type(exc).__name__,
+            )
+
+    if pushover_app_token and target_pushover_key:
+        try:
+            _send_pushover_emergency(
+                post_fn,
+                pushover_app_token,
+                target_pushover_key,
+                room_name,
+                reason,
+                is_backup=is_backup,
+                ack_url=ack_url,
+                retry_seconds=pushover_retry,
+                expire_seconds=pushover_expire,
+            )
+            triggered_channels.append("pushover_emergency")
+            logger.info("Pushover emergency notification sent event_id=%s stage=%s", event_id, normalized_stage)
+        except Exception as exc:
+            logger.error(
+                "Pushover notification failed event_id=%s stage=%s error=%s",
+                event_id,
+                normalized_stage,
+                type(exc).__name__,
+            )
+
+    if triggered_channels:
+        has_voice = ("aws_voice" in triggered_channels) or ("twilio_voice" in triggered_channels)
+        has_pushover = "pushover_emergency" in triggered_channels
+        if has_voice and has_pushover:
+            action = "backup_voice_and_pushover_triggered" if is_backup else "voice_and_pushover_triggered"
+        elif "twilio_voice" in triggered_channels:
+            action = "backup_twilio_voice_call_placed" if is_backup else "twilio_voice_call_placed"
+        elif "aws_voice" in triggered_channels:
+            action = "backup_voice_call_placed" if is_backup else "voice_call_placed"
+        else:
+            action = "backup_pushover_emergency_sent" if is_backup else "pushover_emergency_sent"
+
+        return {
+            "action": action,
+            "event_id": event_id,
+            "stage": normalized_stage,
+            "channels": triggered_channels,
+            "should_continue_to_backup": (not is_backup) and has_backup,
+        }
+
+    # Fallback if no voice/Pushover channel was configured or all failed
     if alert_topic_arn:
+        subject_prefix = "URGENT BACKUP FALL ALERT" if is_backup else "URGENT UNACKNOWLEDGED FALL ALERT"
+        stage_note = (
+            "Backup escalation fired because no acknowledgement was received after primary escalation."
+            if is_backup
+            else "No human acknowledgement was received before escalation."
+        )
         sns_client.publish(
             TopicArn=alert_topic_arn,
-            Subject=f"URGENT UNACKNOWLEDGED FALL ALERT: {room_name}",
+            Subject=f"{subject_prefix}: {room_name}",
             Message=(
-                f"[ESCALATED ALERT] No human acknowledgement was received for {room_name}.\n"
+                f"[ESCALATED ALERT] {stage_note}\n"
+                f"Room: {room_name}\n"
                 f"Observation: {reason}\n"
-                f"Please check immediately. (Configure EmergencyPhoneNumber and VoiceOriginationNumber "
-                f"to enable automated outbound phone calls.)"
+                f"Please check immediately. (Configure AWS Voice, Twilio Voice, or Pushover Emergency "
+                f"to enable phone calls or silent-mode-bypassing push alerts.)\n"
+                f"Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
             ),
         )
-    logger.info("Escalation fallback SNS published for event_id=%s", event_id)
-    return {"action": "escalated_via_sns_fallback", "event_id": event_id}
+    logger.info("Escalation fallback SNS published event_id=%s stage=%s", event_id, normalized_stage)
+    return {
+        "action": "backup_escalated_via_sns_fallback" if is_backup else "escalated_via_sns_fallback",
+        "event_id": event_id,
+        "stage": normalized_stage,
+        "channels": ["sns_fallback"],
+        "should_continue_to_backup": (not is_backup) and has_backup,
+    }
 
 
 def lambda_handler(event, context):
     event_id = event.get("event_id", "")
-    return check_and_escalate(event_id)
+    stage = event.get("stage", "primary")
+    return check_and_escalate(event_id, stage=stage)

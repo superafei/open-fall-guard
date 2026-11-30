@@ -7,6 +7,14 @@ import time
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
+ACKABLE_STATUSES = {"PENDING", "ESCALATED_PRIMARY"}
+DISCLAIMER_HTML = (
+    "<p style='font-size:12px;color:#64748b;margin-top:20px;border-top:1px solid #e2e8f0;padding-top:10px;'>"
+    "声明 / Disclaimer: OpenFallGuard 仅为辅助性居家安全原型，不是医疗器械，不能替代专业护理或 911 紧急呼叫。"
+    " / Auxiliary home safety prototype only — not a medical device or replacement for emergency services (911)."
+    "</p>"
+)
+
 
 def _get_clients():
     import boto3
@@ -48,9 +56,9 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
     reason = html.escape(str(item.get("reason", "")))
     status = str(item.get("status", "PENDING"))
 
-    # POST: explicit human button click -> mark ACKED and cancel phone escalation
+    # POST: explicit human button click -> mark ACKED and cancel any pending escalation calls
     if method.upper() == "POST":
-        if status == "PENDING":
+        if status in ACKABLE_STATUSES:
             table.update_item(
                 Key={"event_id": event_id},
                 UpdateExpression="SET #s = :acked, acked_at = :ts",
@@ -66,24 +74,43 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
             f"<style>body{{font-family:system-ui,sans-serif;max-width:520px;margin:40px auto;padding:0 16px;color:#0f172a;}}</style></head>"
             f"<body><h2>已确认：{room_name}</h2>"
             f"<p>当前状态：<strong>{html.escape(status)}</strong>。系统已取消后续自动外呼电话。</p>"
-            f"<p>AI 判断摘要：{reason}</p></body></html>",
+            f"<p>AI 判断摘要：{reason}</p>{DISCLAIMER_HTML}</body></html>",
         )
 
-    # GET: display snapshot + POST button (safe against Apple Mail / Outlook link prefetchers)
-    img_url = s3_client.generate_presigned_url(
-        "get_object",
-        Params={"Bucket": bucket, "Key": item["s3_key"]},
-        ExpiresIn=presigned_ttl,
-    )
-    safe_img_url = html.escape(img_url)
+    # GET: display snapshot(s) + POST button (safe against Apple Mail / Outlook link prefetchers)
+    s3_keys = item.get("s3_keys") or ([item["s3_key"]] if item.get("s3_key") else [])
+    images_html_parts = []
+    total_frames = len(s3_keys)
+    for idx, frame_key in enumerate(s3_keys, start=1):
+        img_url = s3_client.generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": frame_key},
+            ExpiresIn=presigned_ttl,
+        )
+        safe_img_url = html.escape(img_url)
+        caption = (
+            f"<div style='font-size:12px;color:#475569;margin-top:10px;'>Frame {idx} / {total_frames}</div>"
+            if total_frames > 1
+            else ""
+        )
+        images_html_parts.append(f"{caption}<img src='{safe_img_url}' alt='Event Snapshot {idx}'/>")
+    images_html = "".join(images_html_parts)
+
     safe_action = html.escape(f"?token={token}")
+    primary_notice = (
+        "<p style='padding:10px;background:#fef3c7;border-radius:6px;color:#92400e;'>"
+        "主联系人外呼已触发；点击下方按钮可取消备用联系人外呼。 / Primary escalation triggered; click below to cancel backup contact escalation."
+        "</p>"
+        if status == "ESCALATED_PRIMARY"
+        else ""
+    )
 
     action_block = (
-        f"<form method='POST' action='{safe_action}'>"
+        f"{primary_notice}<form method='POST' action='{safe_action}'>"
         f"<button type='submit' style='width:100%;padding:16px;font-size:18px;font-weight:700;"
         f"background:#1d4ed8;color:#fff;border:none;border-radius:8px;cursor:pointer;'>"
         f"我已看到现场，取消自动电话 / Acknowledge &amp; Cancel Call</button></form>"
-        if status == "PENDING"
+        if status in ACKABLE_STATUSES
         else f"<p style='padding:12px;background:#e2e8f0;border-radius:6px;'>当前状态：<strong>{html.escape(status)}</strong>（无需重复确认）</p>"
     )
 
@@ -91,12 +118,13 @@ def handle_ack_request(method: str, event_id: str, token: str, clients=None) -> 
         f"<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
         f"<title>OpenFallGuard Alert</title>"
         f"<style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:24px auto;padding:0 16px;color:#0f172a;}}"
-        f"img{{width:100%;border-radius:8px;border:1px solid #cbd5e1;margin:14px 0;}}</style></head>"
+        f"img{{width:100%;border-radius:8px;border:1px solid #cbd5e1;margin:8px 0 14px 0;}}</style></head>"
         f"<body><h2>跌倒告警确认：{room_name}</h2>"
         f"<p><strong>AI 判断：</strong>{reason}</p>"
-        f"<img src='{safe_img_url}' alt='Event Snapshot'/>"
+        f"{images_html}"
         f"{action_block}"
         f"<p style='font-size:13px;color:#475569;margin-top:14px;'>提示：仅打开本页面不会取消电话，必须点击上方按钮才会取消自动外呼。</p>"
+        f"{DISCLAIMER_HTML}"
         f"</body></html>"
     )
     return _html_response(200, page)

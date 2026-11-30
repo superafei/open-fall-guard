@@ -1,11 +1,11 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Bot-Safe Ack & Step Functions Call Escalation
+Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Multi-Frame Burst, Bot-Safe Ack, Two-Stage Escalation, and Offline Heartbeat
 
 Parameters:
   AlertEmail:
     Type: String
-    Description: Email address to receive initial fall alerts via Amazon SNS
+    Description: Email address to receive initial fall alerts and offline notices via Amazon SNS
   BedrockModelId:
     Type: String
     Default: amazon.nova-lite-v1:0
@@ -17,15 +17,68 @@ Parameters:
   EscalationWaitSeconds:
     Type: Number
     Default: 120
-    Description: Seconds to wait for human POST acknowledgement before placing an outbound phone call
+    Description: Seconds to wait for human POST acknowledgement before primary escalation
+  BackupEscalationWaitSeconds:
+    Type: Number
+    Default: 120
+    Description: Seconds to wait after primary escalation before alerting the backup contact
+  VoiceProvider:
+    Type: String
+    Default: aws
+    AllowedValues:
+      - aws
+      - twilio
+    Description: Outbound voice call driver (aws = AWS End User Messaging Voice, twilio = Twilio Voice)
   EmergencyPhoneNumber:
     Type: String
     Default: ""
-    Description: Optional E.164 destination phone number for automated voice call escalation (e.g. +19025551234)
+    Description: Optional E.164 primary destination phone number for automated voice call escalation (e.g. +19025551234)
+  BackupEmergencyPhoneNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 backup contact phone number called if primary escalation goes unacknowledged
   VoiceOriginationNumber:
     Type: String
     Default: ""
-    Description: Optional E.164 AWS End User Messaging Voice origination number (Long Code)
+    Description: Optional E.164 AWS End User Messaging Voice origination number (Long Code, used when VoiceProvider=aws)
+  TwilioAccountSid:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Twilio Account SID (used when VoiceProvider=twilio)
+  TwilioAuthToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Twilio Auth Token (used when VoiceProvider=twilio)
+  TwilioFromNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 Twilio caller phone number (used when VoiceProvider=twilio)
+  PushoverAppToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover Application API Token for Emergency Priority (bypass silent mode) alerts
+  PushoverUserKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover User/Group Key for primary Emergency Priority alerts
+  PushoverBackupUserKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover User Key for backup contact Emergency Priority alerts
+  HeartbeatApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional shared secret sent in X-Heartbeat-Key header by the home box (leave blank to disable heartbeat endpoint)
+  HeartbeatTimeoutMinutes:
+    Type: Number
+    Default: 60
+    Description: Minutes without a home box heartbeat before sending an offline alert email
 
 Globals:
   Function:
@@ -128,6 +181,36 @@ Resources:
             Path: /events/{event_id}
             Method: POST
 
+  HeartbeatFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/heartbeat/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          DEVICES_TABLE: !Ref DevicesTable
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
+          HEARTBEAT_TIMEOUT_MINUTES: !Ref HeartbeatTimeoutMinutes
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DevicesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+      Events:
+        PostHeartbeat:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /heartbeat/{device_id}
+            Method: POST
+        CheckOfflineDevices:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            Description: Check for home boxes that have stopped sending heartbeats
+            Enabled: true
+
   EscalateFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -137,8 +220,17 @@ Resources:
         Variables:
           EVENTS_TABLE: !Ref EventsTable
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+          VOICE_PROVIDER: !Ref VoiceProvider
           EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
+          BACKUP_EMERGENCY_PHONE_NUMBER: !Ref BackupEmergencyPhoneNumber
           VOICE_ORIGINATION_NUMBER: !Ref VoiceOriginationNumber
+          TWILIO_ACCOUNT_SID: !Ref TwilioAccountSid
+          TWILIO_AUTH_TOKEN: !Ref TwilioAuthToken
+          TWILIO_FROM_NUMBER: !Ref TwilioFromNumber
+          PUSHOVER_APP_TOKEN: !Ref PushoverAppToken
+          PUSHOVER_USER_KEY: !Ref PushoverUserKey
+          PUSHOVER_BACKUP_USER_KEY: !Ref PushoverBackupUserKey
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref EventsTable
@@ -154,17 +246,41 @@ Resources:
     Type: AWS::Serverless::StateMachine
     Properties:
       Definition:
-        Comment: Wait for human POST acknowledgement, then escalate to outbound phone call if still PENDING
+        Comment: Wait for human POST acknowledgement, escalate to primary contact, then optionally wait and escalate to backup contact
         StartAt: WaitForHumanAck
         States:
           WaitForHumanAck:
             Type: Wait
             SecondsPath: $.wait_seconds
-            Next: CheckAndEscalate
-          CheckAndEscalate:
+            Next: EscalatePrimary
+          EscalatePrimary:
             Type: Task
             Resource: !GetAtt EscalateFunction.Arn
+            Parameters:
+              event_id.$: $.event_id
+              stage: primary
+            ResultPath: $.primary_result
+            Next: ShouldEscalateBackup
+          ShouldEscalateBackup:
+            Type: Choice
+            Choices:
+              - Variable: $.primary_result.should_continue_to_backup
+                BooleanEquals: true
+                Next: WaitForBackupAck
+            Default: EscalationComplete
+          WaitForBackupAck:
+            Type: Wait
+            SecondsPath: $.backup_wait_seconds
+            Next: EscalateBackup
+          EscalateBackup:
+            Type: Task
+            Resource: !GetAtt EscalateFunction.Arn
+            Parameters:
+              event_id.$: $.event_id
+              stage: backup
             End: true
+          EscalationComplete:
+            Type: Succeed
       Policies:
         - LambdaInvokePolicy:
             FunctionName: !Ref EscalateFunction
@@ -183,6 +299,7 @@ Resources:
           MIN_CONFIDENCE: !Ref MinConfidence
           ESCALATION_STATE_MACHINE_ARN: !Ref EscalationStateMachine
           ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
+          BACKUP_ESCALATION_WAIT_SECONDS: !Ref BackupEscalationWaitSeconds
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
       Policies:
         - S3ReadPolicy:
@@ -235,7 +352,7 @@ Outputs:
     Description: S3 bucket for home box uploads (events/) and home reference photos (references/)
     Value: !Ref EventsBucket
   DevicesTableName:
-    Description: DynamoDB table for non-PII room context and reference image mapping
+    Description: DynamoDB table for non-PII room context, reference images, and heartbeat status
     Value: !Ref DevicesTable
   EventsTableName:
     Description: DynamoDB table tracking fall alert acknowledgement states
@@ -243,8 +360,11 @@ Outputs:
   AckApiBaseUrl:
     Description: Base URL for human confirmation page (GET view / POST ack)
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  HeartbeatApiBaseUrl:
+    Description: Base URL for home box heartbeat pings (POST /heartbeat/{device_id})
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/heartbeat"
   AlertTopicArn:
-    Description: SNS topic ARN for fall alerts
+    Description: SNS topic ARN for fall alerts and offline notices
     Value: !Ref AlertTopic
   HomeDevicePutOnlyPolicyArn:
     Description: Attach this managed policy to your home box IAM user/role
