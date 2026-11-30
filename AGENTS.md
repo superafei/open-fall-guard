@@ -119,7 +119,8 @@ Implemented milestones:
 - [x] **Two-option confirmation page** (`Confirm` / `False Positive` with explicit consent archiving snapshots into `artifacts/reference_images/false-positives/`).
 - [x] **User-managed `artifacts/` directory** (alert/digest templates + AI reference images auto-loaded on every Bedrock call) & streamlined `samconfig.toml.example` / `.env.example`.
 
-Potential future enhancements:
-1. Evaluate **S3-only state vs. DynamoDB** trade-offs (whether `DevicesTable`/`EventsTable` can be simplified further).
-2. Local **ROI ignore zones** (mask out bed/sofa polygons) and optional **YOLO-Pose** pre-filter.
-3. **Multi-camera support** inside one Docker container (`CAMERAS` config list) + `--self-test` startup check.
+Potential future enhancements (To-Do):
+1. Evaluate upgrading default Bedrock model from `amazon.nova-lite-v1:0` to **Amazon Nova 2 Lite** (`global.amazon.nova-2-lite-v1:0` inference profile): test accuracy/latency in real home environment first; when switching, make `verify/app.py` safely skip `reasoningContent` blocks when parsing Converse responses, optionally expose `BedrockReasoningEffort`, and document cross-region routing privacy trade-offs.
+2. Evaluate **S3-only state vs. DynamoDB** trade-offs (whether `DevicesTable`/`EventsTable` can be simplified further).
+3. Local **ROI ignore zones** (mask out bed/sofa polygons) and optional **YOLO-Pose** pre-filter.
+4. **Multi-camera support** inside one Docker container (`CAMERAS` config list) + `--self-test` startup check.
