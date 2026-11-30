@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+
+# Local secrets & environment
+.env
+local/.env
+*.pem
+*.key
+
+# AWS SAM build & deploy artifacts
+.aws-sam/
+cloud/.aws-sam/
+samconfig.toml
+cloud/samconfig.toml
+
+# Local ML weights (downloaded at runtime)
+*.pt
+*.onnx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

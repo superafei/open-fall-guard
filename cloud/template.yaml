@@ -1,0 +1,251 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Bot-Safe Ack & Step Functions Call Escalation
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email address to receive initial fall alerts via Amazon SNS
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    Description: Multimodal Bedrock model ID for secondary fall verification
+  MinConfidence:
+    Type: String
+    Default: "0.75"
+    Description: Minimum Bedrock confidence score (0.0-1.0) required to trigger an alert
+  EscalationWaitSeconds:
+    Type: Number
+    Default: 120
+    Description: Seconds to wait for human POST acknowledgement before placing an outbound phone call
+  EmergencyPhoneNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 destination phone number for automated voice call escalation (e.g. +19025551234)
+  VoiceOriginationNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 AWS End User Messaging Voice origination number (Long Code)
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: python3.12
+
+Resources:
+  EventsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicBuckets: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: AutoExpireEventSnapshots
+            Prefix: events/
+            Status: Enabled
+            ExpirationInDays: 1
+
+  DevicesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: device_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: device_id
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: OpenFallGuard Alerts
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref AlertTopic
+      Endpoint: !Ref AlertEmail
+
+  AckHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+
+  AckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/ack/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          EVENTS_TABLE: !Ref EventsTable
+          EVENTS_BUCKET: !Ref EventsBucket
+          PRESIGNED_URL_TTL_SECONDS: "900"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - S3ReadPolicy:
+            BucketName: !Ref EventsBucket
+      Events:
+        GetAckPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /events/{event_id}
+            Method: GET
+        PostAckAction:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /events/{event_id}
+            Method: POST
+
+  EscalateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/escalate/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          EVENTS_TABLE: !Ref EventsTable
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
+          VOICE_ORIGINATION_NUMBER: !Ref VoiceOriginationNumber
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sms-voice:SendVoiceMessage
+              Resource: "*"
+
+  EscalationStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Definition:
+        Comment: Wait for human POST acknowledgement, then escalate to outbound phone call if still PENDING
+        StartAt: WaitForHumanAck
+        States:
+          WaitForHumanAck:
+            Type: Wait
+            SecondsPath: $.wait_seconds
+            Next: CheckAndEscalate
+          CheckAndEscalate:
+            Type: Task
+            Resource: !GetAtt EscalateFunction.Arn
+            End: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref EscalateFunction
+
+  VerifyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/verify/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          DEVICES_TABLE: !Ref DevicesTable
+          EVENTS_TABLE: !Ref EventsTable
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          MIN_CONFIDENCE: !Ref MinConfidence
+          ESCALATION_STATE_MACHINE_ARN: !Ref EscalationStateMachine
+          ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
+          ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref EventsBucket
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:DeleteObject
+              Resource: !Sub "${EventsBucket.Arn}/events/*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+        - DynamoDBReadPolicy:
+            TableName: !Ref DevicesTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref EventsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt EscalationStateMachine.Name
+      Events:
+        EventSnapshotUploaded:
+          Type: S3
+          Properties:
+            Bucket: !Ref EventsBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: events/
+                  - Name: suffix
+                    Value: .jpg
+
+  HomeDevicePutOnlyPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Minimal-privilege policy for the home box (PutObject ONLY on events/*)
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource: !Sub "${EventsBucket.Arn}/events/*"
+
+Outputs:
+  EventsBucketName:
+    Description: S3 bucket for home box uploads (events/) and home reference photos (references/)
+    Value: !Ref EventsBucket
+  DevicesTableName:
+    Description: DynamoDB table for non-PII room context and reference image mapping
+    Value: !Ref DevicesTable
+  EventsTableName:
+    Description: DynamoDB table tracking fall alert acknowledgement states
+    Value: !Ref EventsTable
+  AckApiBaseUrl:
+    Description: Base URL for human confirmation page (GET view / POST ack)
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  AlertTopicArn:
+    Description: SNS topic ARN for fall alerts
+    Value: !Ref AlertTopic
+  HomeDevicePutOnlyPolicyArn:
+    Description: Attach this managed policy to your home box IAM user/role
+    Value: !Ref HomeDevicePutOnlyPolicy
