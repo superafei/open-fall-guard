@@ -1,9 +1,11 @@
+import base64
 import json
 import logging
 import os
 import re
 import secrets
 import time
+import urllib.error
 import urllib.request
 import uuid
 from urllib.parse import unquote_plus
@@ -13,7 +15,14 @@ logger.setLevel(logging.INFO)
 
 MAX_BURST_FRAMES = 5
 DEFAULT_MAX_REFERENCE_IMAGES = 4
+DEFAULT_AI_HTTP_TIMEOUT_SECONDS = 15.0
+DEFAULT_SSM_CACHE_TTL_SECONDS = 60.0
+SUPPORTED_AI_PROVIDERS = {"openai", "bedrock"}
 IMAGE_FORMATS = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png"}
+
+# Short-TTL in-memory caches per warm Lambda container so /admin/ai updates take effect within ~60s
+_SSM_KEY_CACHE = {}
+_SSM_CONFIG_CACHE = {}
 
 DISCLAIMER = (
     "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
@@ -61,14 +70,33 @@ def _get_clients():
         boto3.client("bedrock-runtime"),
         boto3.client("sns"),
         boto3.client("stepfunctions"),
+        boto3.client("ssm"),
     )
 
 
-def _default_http_request(url: str, body: bytes, content_type: str, timeout: float = 10.0) -> tuple:
+def _unpack_clients(clients):
+    if clients is None:
+        return _get_clients()
+    if len(clients) == 5:
+        s3_client, ddb, bedrock, sns, sfn = clients
+        return s3_client, ddb, bedrock, sns, sfn, None
+    return clients
+
+
+def _default_http_request(
+    url: str,
+    body: bytes,
+    content_type: str,
+    headers: dict = None,
+    timeout: float = DEFAULT_AI_HTTP_TIMEOUT_SECONDS,
+) -> tuple:
+    req_headers = {"Content-Type": content_type}
+    if headers:
+        req_headers.update(headers)
     req = urllib.request.Request(
         url,
         data=body,
-        headers={"Content-Type": content_type},
+        headers=req_headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -111,11 +139,17 @@ def _image_format_for_key(key: str) -> str:
 
 
 def _parse_json_response(text: str) -> dict:
-    cleaned = text.strip()
+    cleaned = str(text or "").strip()
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
     if fence_match:
         cleaned = fence_match.group(1)
+    elif not cleaned.startswith("{"):
+        brace_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+        if brace_match:
+            cleaned = brace_match.group(0)
     data = json.loads(cleaned)
+    if not isinstance(data, dict) or "is_fall" not in data:
+        raise ValueError("AI response JSON missing required 'is_fall' field")
     return {
         "is_fall": bool(data.get("is_fall", False)),
         "confidence": float(data.get("confidence", 0.0)),
@@ -212,7 +246,15 @@ def _discover_reference_images(s3_client, bucket: str, device_id: str, device_ct
         return False
 
     # 1. Most recent user-confirmed false positives for this device
-    if _add(_list_s3_image_keys(s3_client, bucket, f"artifacts/reference_images/false-positives/{device_id}/", newest_first=True), "false_positive"):
+    if _add(
+        _list_s3_image_keys(
+            s3_client,
+            bucket,
+            f"artifacts/reference_images/false-positives/{device_id}/",
+            newest_first=True,
+        ),
+        "false_positive",
+    ):
         return candidates
     # 2. Room-specific user-uploaded reference photos
     if _add(_list_s3_image_keys(s3_client, bucket, f"artifacts/reference_images/{device_id}/"), "normal"):
@@ -225,7 +267,7 @@ def _discover_reference_images(s3_client, bucket: str, device_id: str, device_ct
     return candidates
 
 
-def _build_bedrock_content(
+def _build_multimodal_blocks(
     s3_client,
     bucket: str,
     device_id: str,
@@ -234,7 +276,8 @@ def _build_bedrock_content(
     burst_interval_seconds: str = "",
     max_reference_images: int = DEFAULT_MAX_REFERENCE_IMAGES,
 ) -> list:
-    content = []
+    """Build provider-agnostic multimodal blocks once so failover reuses already-loaded S3 bytes."""
+    blocks = []
 
     room_name = device_ctx.get("room_name", "Unknown Room")
     home_note = device_ctx.get("home_context_note", "")
@@ -251,8 +294,8 @@ def _build_bedrock_content(
                 )
             else:
                 label = f"Reference Image {idx} (NORMAL room baseline, NOT a fall):"
-            content.append({"text": label})
-            content.append({"image": {"format": img_format, "source": {"bytes": ref_bytes}}})
+            blocks.append({"type": "text", "text": label})
+            blocks.append({"type": "image", "format": img_format, "bytes": ref_bytes})
         except Exception as exc:
             logger.warning("Skipping reference image for device_id=%s: %s", device_id, exc)
 
@@ -270,17 +313,336 @@ def _build_bedrock_content(
         prompt_text += f" Room context note: {home_note}"
     prompt_text += " Determine if a person has fallen on the floor. Return JSON only."
 
-    content.append({"text": prompt_text})
+    blocks.append({"type": "text", "text": prompt_text})
 
     if frame_count == 1:
-        content.append({"image": {"format": "jpeg", "source": {"bytes": event_frames[0][1]}}})
+        blocks.append({"type": "image", "format": "jpeg", "bytes": event_frames[0][1]})
     else:
         for idx, (_, frame_bytes) in enumerate(event_frames, start=1):
             label = f"Event Frame {idx} of {frame_count}" + (" (latest):" if idx == frame_count else ":")
-            content.append({"text": label})
-            content.append({"image": {"format": "jpeg", "source": {"bytes": frame_bytes}}})
+            blocks.append({"type": "text", "text": label})
+            blocks.append({"type": "image", "format": "jpeg", "bytes": frame_bytes})
 
+    return blocks
+
+
+def _to_bedrock_content(blocks: list) -> list:
+    content = []
+    for block in blocks:
+        if block["type"] == "text":
+            content.append({"text": block["text"]})
+        elif block["type"] == "image":
+            content.append(
+                {"image": {"format": block["format"], "source": {"bytes": block["bytes"]}}}
+            )
     return content
+
+
+def _to_openai_content(blocks: list) -> list:
+    content = []
+    for block in blocks:
+        if block["type"] == "text":
+            content.append({"type": "text", "text": block["text"]})
+        elif block["type"] == "image":
+            mime = "image/png" if block["format"] == "png" else "image/jpeg"
+            b64 = base64.b64encode(block["bytes"]).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{b64}"},
+                }
+            )
+    return content
+
+
+def _ssm_cache_ttl() -> float:
+    return max(0.0, float(os.environ.get("SSM_CACHE_TTL_SECONDS", str(DEFAULT_SSM_CACHE_TTL_SECONDS))))
+
+
+def _get_ssm_api_key(ssm_client, param_name: str, now: float = None) -> str:
+    """Read an encrypted SecureString API key from AWS SSM Parameter Store ($0/month) with short-TTL cache."""
+    name = str(param_name or "").strip()
+    if not name:
+        raise ValueError("Missing SSM parameter name for OpenAI-compatible API key")
+    ts = time.time() if now is None else float(now)
+    ttl = _ssm_cache_ttl()
+    cached = _SSM_KEY_CACHE.get(name)
+    if cached is not None and (ts - cached[1]) < ttl:
+        return cached[0]
+    if ssm_client is None:
+        import boto3
+
+        ssm_client = boto3.client("ssm")
+    resp = ssm_client.get_parameter(Name=name, WithDecryption=True)
+    value = str((resp.get("Parameter") or {}).get("Value", "")).strip()
+    if not value:
+        raise ValueError(f"SSM parameter '{name}' is empty")
+    _SSM_KEY_CACHE[name] = (value, ts)
+    return value
+
+
+def _load_ssm_ai_config(ssm_client, config_param: str, now: float = None) -> dict:
+    """Read dynamic AI provider JSON config saved by /admin/ai from SSM Parameter Store (60s TTL cache)."""
+    name = str(config_param or "").strip()
+    if not name or ssm_client is None:
+        return {}
+    ts = time.time() if now is None else float(now)
+    ttl = _ssm_cache_ttl()
+    cached = _SSM_CONFIG_CACHE.get(name)
+    if cached is not None and (ts - cached[1]) < ttl:
+        return cached[0]
+    try:
+        resp = ssm_client.get_parameter(Name=name, WithDecryption=False)
+        raw = str((resp.get("Parameter") or {}).get("Value", "")).strip()
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict) and ("primary" in parsed or "backup" in parsed):
+            _SSM_CONFIG_CACHE[name] = (parsed, ts)
+            return parsed
+    except Exception:
+        pass
+    _SSM_CONFIG_CACHE[name] = ({}, ts)
+    return {}
+
+
+def _extract_bedrock_text(response: dict) -> str:
+    content_blocks = ((response or {}).get("output") or {}).get("message", {}).get("content") or []
+    for block in content_blocks:
+        if isinstance(block, dict) and "text" in block:
+            return str(block["text"])
+    raise ValueError("Bedrock response contained no text content block")
+
+
+def _extract_openai_text(response_body: str) -> str:
+    payload = json.loads(response_body)
+    choices = payload.get("choices") or []
+    if not choices:
+        raise ValueError("OpenAI-compatible response contained no choices")
+    msg_content = (choices[0].get("message") or {}).get("content")
+    if isinstance(msg_content, str):
+        return msg_content
+    if isinstance(msg_content, list):
+        parts = [str(part.get("text", "")) for part in msg_content if isinstance(part, dict) and "text" in part]
+        joined = "\n".join(p for p in parts if p)
+        if joined:
+            return joined
+    raise ValueError("OpenAI-compatible response contained no text content")
+
+
+def _call_bedrock_provider(bedrock_client, model_id: str, blocks: list) -> dict:
+    response = bedrock_client.converse(
+        modelId=model_id,
+        system=[{"text": SYSTEM_PROMPT}],
+        messages=[{"role": "user", "content": _to_bedrock_content(blocks)}],
+        inferenceConfig={"temperature": 0.0, "maxTokens": 256},
+    )
+    raw_text = _extract_bedrock_text(response)
+    return _parse_json_response(raw_text)
+
+
+def _call_openai_provider(
+    http_request,
+    ssm_client,
+    model_id: str,
+    base_url: str,
+    api_key_ssm_param: str,
+    blocks: list,
+) -> dict:
+    clean_base = str(base_url or "").strip().rstrip("/")
+    if not clean_base or not (clean_base.startswith("https://") or clean_base.startswith("http://")):
+        raise ValueError("A valid OpenAI-compatible Base URL is required")
+    api_key = _get_ssm_api_key(ssm_client, api_key_ssm_param)
+    endpoint = f"{clean_base}/chat/completions"
+    payload = {
+        "model": model_id,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": _to_openai_content(blocks)},
+        ],
+        "temperature": 0.0,
+        "max_tokens": 256,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    status, resp_text = http_request(
+        endpoint,
+        body,
+        "application/json",
+        headers={"Authorization": f"Bearer {api_key}"},
+    )
+    if status < 200 or status >= 300:
+        raise RuntimeError(f"OpenAI-compatible endpoint returned HTTP {status}")
+    raw_text = _extract_openai_text(resp_text)
+    return _parse_json_response(raw_text)
+
+
+def _load_ai_provider_configs(ssm_client=None) -> tuple:
+    """Load Primary (required) and Backup (optional) AI provider configs (SSM /admin/ai overrides env vars)."""
+    config_param = os.environ.get("AI_CONFIG_SSM_PARAM", "").strip()
+    ssm_doc = _load_ssm_ai_config(ssm_client, config_param) if config_param else {}
+    ssm_primary = ssm_doc.get("primary") or {}
+    ssm_backup = ssm_doc.get("backup") or {}
+
+    legacy_bedrock_model = os.environ.get("BEDROCK_MODEL_ID", "").strip()
+
+    primary_provider = str(ssm_primary.get("provider") or os.environ.get("PRIMARY_AI_PROVIDER", "")).strip().lower()
+    primary_model = str(ssm_primary.get("model_id") or os.environ.get("PRIMARY_AI_MODEL_ID", "")).strip()
+    if not primary_provider and legacy_bedrock_model:
+        primary_provider = "bedrock"
+        primary_model = primary_model or legacy_bedrock_model
+
+    primary_cfg = {
+        "slot": "primary",
+        "provider": primary_provider,
+        "model_id": primary_model,
+        "base_url": str(ssm_primary.get("base_url") or os.environ.get("PRIMARY_AI_BASE_URL", "")).strip(),
+        "api_key_ssm_param": str(
+            ssm_primary.get("api_key_ssm_param")
+            or os.environ.get("PRIMARY_AI_API_KEY_SSM_PARAM", "/openfallguard/primary-ai-api-key")
+        ).strip(),
+    }
+
+    if primary_cfg["provider"] not in SUPPORTED_AI_PROVIDERS or not primary_cfg["model_id"]:
+        raise ValueError(
+            "Primary AI provider and model ID are required. Configure them via the /admin/ai settings page "
+            "or deployment parameters."
+        )
+    if primary_cfg["provider"] == "openai" and not (
+        primary_cfg["base_url"].startswith("https://") or primary_cfg["base_url"].startswith("http://")
+    ):
+        raise ValueError(
+            "Primary AI Base URL is required for OpenAI-compatible mode (must start with https:// or http://)."
+        )
+
+    backup_provider = str(ssm_backup.get("provider") or os.environ.get("BACKUP_AI_PROVIDER", "")).strip().lower()
+    backup_model = str(ssm_backup.get("model_id") or os.environ.get("BACKUP_AI_MODEL_ID", "")).strip()
+    backup_base_url = str(ssm_backup.get("base_url") or os.environ.get("BACKUP_AI_BASE_URL", "")).strip()
+
+    if not backup_provider or backup_provider == "none" or not backup_model:
+        return primary_cfg, None
+
+    backup_cfg = {
+        "slot": "backup",
+        "provider": backup_provider,
+        "model_id": backup_model,
+        "base_url": backup_base_url,
+        "api_key_ssm_param": str(
+            ssm_backup.get("api_key_ssm_param")
+            or os.environ.get("BACKUP_AI_API_KEY_SSM_PARAM", "/openfallguard/backup-ai-api-key")
+        ).strip(),
+    }
+
+    if backup_cfg["provider"] not in SUPPORTED_AI_PROVIDERS:
+        raise ValueError(
+            "Backup AI provider must be 'none', 'openai', or 'bedrock'."
+        )
+    if backup_cfg["provider"] == "openai" and not (
+        backup_cfg["base_url"].startswith("https://") or backup_cfg["base_url"].startswith("http://")
+    ):
+        raise ValueError(
+            "Backup AI Base URL is required for OpenAI-compatible mode (must start with https:// or http://)."
+        )
+
+    if (
+        primary_cfg["provider"] == backup_cfg["provider"]
+        and primary_cfg["model_id"] == backup_cfg["model_id"]
+        and (primary_cfg["provider"] != "openai" or primary_cfg["base_url"] == backup_cfg["base_url"])
+    ):
+        logger.warning(
+            "Primary and backup AI configs point to the same provider/model (%s/%s); "
+            "configure a distinct backup model for real redundancy.",
+            primary_cfg["provider"],
+            primary_cfg["model_id"],
+        )
+
+    return primary_cfg, backup_cfg
+
+
+def _invoke_ai_provider(cfg: dict, bedrock_client, ssm_client, http_request, blocks: list) -> dict:
+    if cfg["provider"] == "bedrock":
+        return _call_bedrock_provider(bedrock_client, cfg["model_id"], blocks)
+    if cfg["provider"] == "openai":
+        return _call_openai_provider(
+            http_request,
+            ssm_client,
+            cfg["model_id"],
+            cfg["base_url"],
+            cfg["api_key_ssm_param"],
+            blocks,
+        )
+    raise ValueError(f"Unsupported AI provider: {cfg['provider']}")
+
+
+def _describe_error_safely(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTPError({exc.code})"
+    return type(exc).__name__
+
+
+def _verify_with_failover(
+    primary_cfg: dict,
+    backup_cfg: dict,
+    bedrock_client,
+    ssm_client,
+    http_request,
+    blocks: list,
+) -> tuple:
+    """Invoke primary AI provider; on HTTP 502 or ANY exception, fail over to backup if configured."""
+    try:
+        verdict = _invoke_ai_provider(primary_cfg, bedrock_client, ssm_client, http_request, blocks)
+        return verdict, {
+            "ai_slot": "primary",
+            "ai_provider": primary_cfg["provider"],
+            "ai_model": primary_cfg["model_id"],
+            "failover_used": False,
+        }
+    except Exception as primary_exc:
+        primary_err = _describe_error_safely(primary_exc)
+        if not backup_cfg:
+            logger.error(
+                "Primary AI verification failed provider=%s model=%s error=%s (no backup AI provider configured)",
+                primary_cfg["provider"],
+                primary_cfg["model_id"],
+                primary_err,
+            )
+            raise RuntimeError(
+                f"Primary AI verification failed ({primary_cfg['provider']}: {primary_err}) and no backup AI provider is configured"
+            ) from primary_exc
+        logger.warning(
+            "Primary AI verification failed provider=%s model=%s error=%s; failing over to backup provider=%s model=%s",
+            primary_cfg["provider"],
+            primary_cfg["model_id"],
+            primary_err,
+            backup_cfg["provider"],
+            backup_cfg["model_id"],
+        )
+        try:
+            verdict = _invoke_ai_provider(backup_cfg, bedrock_client, ssm_client, http_request, blocks)
+            logger.info(
+                "Backup AI verification succeeded provider=%s model=%s",
+                backup_cfg["provider"],
+                backup_cfg["model_id"],
+            )
+            return verdict, {
+                "ai_slot": "backup",
+                "ai_provider": backup_cfg["provider"],
+                "ai_model": backup_cfg["model_id"],
+                "failover_used": True,
+                "primary_error": primary_err,
+            }
+        except Exception as backup_exc:
+            backup_err = _describe_error_safely(backup_exc)
+            logger.error(
+                "Both primary (%s/%s: %s) and backup (%s/%s: %s) AI providers failed",
+                primary_cfg["provider"],
+                primary_cfg["model_id"],
+                primary_err,
+                backup_cfg["provider"],
+                backup_cfg["model_id"],
+                backup_err,
+            )
+            raise RuntimeError(
+                f"Both primary ({primary_cfg['provider']}: {primary_err}) and "
+                f"backup ({backup_cfg['provider']}: {backup_err}) AI verification failed"
+            ) from backup_exc
 
 
 def _record_weekly_stats(dynamodb_resource, table_name: str, device_id: str, is_confirmed_fall: bool) -> None:
@@ -408,13 +770,12 @@ def _send_webhook_fall_alert(
 
 
 def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> dict:
-    s3_client, dynamodb_resource, bedrock_client, sns_client, sfn_client = clients or _get_clients()
+    s3_client, dynamodb_resource, bedrock_client, sns_client, sfn_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
     devices_table = os.environ.get("DEVICES_TABLE", "")
     events_table_name = os.environ.get("EVENTS_TABLE", "")
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
-    model_id = os.environ.get("BEDROCK_MODEL_ID", "amazon.nova-lite-v1:0")
     min_confidence = float(os.environ.get("MIN_CONFIDENCE", "0.75"))
     sfn_arn = os.environ.get("ESCALATION_STATE_MACHINE_ARN", "")
     wait_seconds = int(os.environ.get("ESCALATION_WAIT_SECONDS", "120"))
@@ -424,6 +785,8 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
     telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+
+    primary_cfg, backup_cfg = _load_ai_provider_configs(ssm_client=ssm_client)
 
     device_id = _extract_device_id(key)
     device_ctx = _load_device_context(dynamodb_resource, devices_table, device_id)
@@ -448,7 +811,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
     all_event_keys = [frame_key for frame_key, _ in event_frames]
     cleanup_keys = list(dict.fromkeys(earlier_keys + [key]))
 
-    user_content = _build_bedrock_content(
+    blocks = _build_multimodal_blocks(
         s3_client,
         bucket,
         device_id,
@@ -458,20 +821,23 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
         max_reference_images=max_ref_images,
     )
 
-    response = bedrock_client.converse(
-        modelId=model_id,
-        system=[{"text": SYSTEM_PROMPT}],
-        messages=[{"role": "user", "content": user_content}],
-        inferenceConfig={"temperature": 0.0, "maxTokens": 256},
+    verdict, ai_meta = _verify_with_failover(
+        primary_cfg,
+        backup_cfg,
+        bedrock_client,
+        ssm_client,
+        req_fn,
+        blocks,
     )
-
-    raw_text = response["output"]["message"]["content"][0]["text"]
-    verdict = _parse_json_response(raw_text)
     is_confirmed_fall = bool(verdict["is_fall"] and verdict["confidence"] >= min_confidence)
     logger.info(
-        "Verification complete device_id=%s frames=%d is_fall=%s confidence=%.2f",
+        "Verification complete device_id=%s frames=%d slot=%s provider=%s model=%s failover=%s is_fall=%s confidence=%.2f",
         device_id,
         len(event_frames),
+        ai_meta["ai_slot"],
+        ai_meta["ai_provider"],
+        ai_meta["ai_model"],
+        ai_meta["failover_used"],
         verdict["is_fall"],
         verdict["confidence"],
     )
@@ -495,6 +861,9 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
                     "status": "PENDING",
                     "confidence": str(round(verdict["confidence"], 3)),
                     "reason": verdict["reason"],
+                    "ai_provider": ai_meta["ai_provider"],
+                    "ai_model": ai_meta["ai_model"],
+                    "ai_slot": ai_meta["ai_slot"],
                     "created_at": now,
                     "ttl": now + 86400,
                 }
@@ -568,6 +937,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
             "telegram_sent": telegram_sent,
             "webhook_sent": webhook_sent,
             "verdict": verdict,
+            **ai_meta,
         }
 
     # False positive: delete all snapshot(s) immediately for privacy
@@ -578,6 +948,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
         "device_id": device_id,
         "frames_deleted": len(cleanup_keys),
         "verdict": verdict,
+        **ai_meta,
     }
 
 

@@ -1,6 +1,9 @@
-# Copy this file to cloud/samconfig.toml, fill in AlertEmail (and optional Telegram),
-# then simply run: cd cloud && sam build && sam deploy
-# Zero interactive prompts needed!
+# Copy this file to cloud/samconfig.toml, fill in AlertEmail and AdminPassword,
+# then run: cd cloud && sam build && sam deploy
+#
+# After deploy, open the AdminAiConfigUrl printed in Outputs, sign in once with AdminPassword,
+# and enter your own Primary (and optional Backup) AI Base URL, Model ID, and API Secret Key
+# (use any OpenAI-compatible vision API or Amazon Bedrock; keys are saved encrypted in AWS SSM for $0/month).
 
 version = 0.1
 
@@ -11,7 +14,15 @@ confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
 resolve_s3 = true
 
-# Only AlertEmail is required. Add any optional parameters as extra items in the list below, e.g.:
+# === Optional: configure AI via parameters instead of the /admin/ai Web UI ===
+#   "PrimaryAiProvider=openai",
+#   "PrimaryAiModelId=<your-primary-vision-model>",
+#   "PrimaryAiBaseUrl=<your-openai-compatible-base-url>",
+#   "BackupAiProvider=openai",
+#   "BackupAiModelId=<your-backup-vision-model>",
+#   "BackupAiBaseUrl=<your-backup-openai-compatible-base-url>",
+#
+# === Optional Notifications & Escalation ===
 #   "TelegramBotToken=123456:ABC...",
 #   "TelegramChatId=-1001234567890",
 #   "HeartbeatApiKey=change-me-to-24-char-random-secret",
@@ -23,5 +34,6 @@ resolve_s3 = true
 #   "WebhookUrl=https://..."
 parameter_overrides = [
   "AlertEmail=you@example.com",
+  "AdminPassword=change-me-to-a-strong-password",
   "WeeklyDigestTemplate=concise",
 ]

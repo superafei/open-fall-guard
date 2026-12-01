@@ -18,6 +18,7 @@ def _load_module(name: str, rel_path: str):
 
 verify_app = _load_module("verify_app", "cloud/src/verify/app.py")
 ack_app = _load_module("ack_app", "cloud/src/ack/app.py")
+config_app = _load_module("config_app", "cloud/src/config/app.py")
 escalate_app = _load_module("escalate_app", "cloud/src/escalate/app.py")
 heartbeat_app = _load_module("heartbeat_app", "cloud/src/heartbeat/app.py")
 
@@ -25,6 +26,8 @@ heartbeat_app = _load_module("heartbeat_app", "cloud/src/heartbeat/app.py")
 class TestOpenFallGuardPipeline(unittest.TestCase):
     def setUp(self):
         self._env_backup = os.environ.copy()
+        verify_app._SSM_KEY_CACHE.clear()
+        verify_app._SSM_CONFIG_CACHE.clear()
         os.environ["DEVICES_TABLE"] = "TestDevices"
         os.environ["EVENTS_TABLE"] = "TestEvents"
         os.environ["EVENTS_BUCKET"] = "my-bucket"
@@ -33,7 +36,16 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         os.environ["ESCALATION_WAIT_SECONDS"] = "120"
         os.environ["BACKUP_ESCALATION_WAIT_SECONDS"] = "120"
         os.environ["ACK_API_BASE_URL"] = "https://example.execute-api.ca-central-1.amazonaws.com/prod"
-        os.environ["BEDROCK_MODEL_ID"] = "amazon.nova-lite-v1:0"
+        os.environ["ADMIN_PASSWORD"] = "test-admin-pass"
+        os.environ["AI_CONFIG_SSM_PARAM"] = ""
+        os.environ["PRIMARY_AI_PROVIDER"] = "bedrock"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "amazon.nova-lite-v1:0"
+        os.environ["PRIMARY_AI_BASE_URL"] = "https://api.openai.com/v1"
+        os.environ["PRIMARY_AI_API_KEY_SSM_PARAM"] = "/openfallguard/primary-ai-api-key"
+        os.environ["BACKUP_AI_PROVIDER"] = "openai"
+        os.environ["BACKUP_AI_MODEL_ID"] = "gpt-5-mini"
+        os.environ["BACKUP_AI_BASE_URL"] = "https://api.openai.com/v1"
+        os.environ["BACKUP_AI_API_KEY_SSM_PARAM"] = "/openfallguard/backup-ai-api-key"
         os.environ["MIN_CONFIDENCE"] = "0.75"
         os.environ["VOICE_PROVIDER"] = "aws"
         os.environ["EMERGENCY_PHONE_NUMBER"] = "+19025550199"
@@ -746,6 +758,424 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         for rel_path, builtin_text in pairs:
             file_text = (ROOT / rel_path).read_text(encoding="utf-8").strip()
             self.assertEqual(file_text, builtin_text.strip(), f"Template mismatch for {rel_path}")
+
+    def test_openai_compatible_primary_uses_ssm_securestring_and_caches_key(self):
+        os.environ["PRIMARY_AI_PROVIDER"] = "openai"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "gemini-2.5-flash"
+        os.environ["PRIMARY_AI_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai"
+        os.environ["BACKUP_AI_PROVIDER"] = "openai"
+        os.environ["BACKUP_AI_MODEL_ID"] = "gpt-5-mini"
+
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg-bytes")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {"Item": {"device_id": "lr-1", "room_name": "Living Room"}}
+        bedrock = MagicMock()
+        sns = MagicMock()
+        sfn = MagicMock()
+        ssm = MagicMock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "AIza-secret-primary-key"}}
+
+        captured = []
+
+        def fake_http(url, body, content_type, headers=None):
+            captured.append((url, json.loads(body.decode("utf-8")), headers or {}))
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": json.dumps({"is_fall": True, "confidence": 0.92, "reason": "Fall detected"})}}]}
+            )
+
+        res1 = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_http,
+        )
+        # Second invocation verifies SSM key is cached in warm Lambda container
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg-bytes")}
+        res2 = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1701.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_http,
+        )
+
+        self.assertEqual(res1["ai_slot"], "primary")
+        self.assertEqual(res1["ai_provider"], "openai")
+        self.assertEqual(res1["ai_model"], "gemini-2.5-flash")
+        self.assertFalse(res1["failover_used"])
+        self.assertEqual(res2["ai_slot"], "primary")
+        bedrock.converse.assert_not_called()
+        ssm.get_parameter.assert_called_once_with(Name="/openfallguard/primary-ai-api-key", WithDecryption=True)
+
+        url, payload, headers = captured[0]
+        self.assertEqual(url, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+        self.assertEqual(headers["Authorization"], "Bearer AIza-secret-primary-key")
+        self.assertEqual(payload["model"], "gemini-2.5-flash")
+        img_parts = [p for p in payload["messages"][1]["content"] if p["type"] == "image_url"]
+        self.assertEqual(len(img_parts), 1)
+        self.assertTrue(img_parts[0]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+
+    def test_primary_502_failover_to_backup_openai_model(self):
+        import urllib.error
+
+        os.environ["PRIMARY_AI_PROVIDER"] = "openai"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "gemini-2.5-flash"
+        os.environ["PRIMARY_AI_BASE_URL"] = "https://primary.example.com/v1"
+        os.environ["BACKUP_AI_PROVIDER"] = "openai"
+        os.environ["BACKUP_AI_MODEL_ID"] = "gpt-5-mini"
+        os.environ["BACKUP_AI_BASE_URL"] = "https://openrouter.ai/api/v1"
+
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg-bytes")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {}
+        bedrock = MagicMock()
+        sns = MagicMock()
+        sfn = MagicMock()
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption: {
+            "Parameter": {"Value": "primary-key" if "primary" in Name else "backup-key"}
+        }
+
+        def fake_http(url, body, content_type, headers=None):
+            if "primary.example.com" in url:
+                raise urllib.error.HTTPError(url, 502, "Bad Gateway", hdrs=None, fp=None)
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": json.dumps({"is_fall": True, "confidence": 0.88, "reason": "Backup confirmed fall"})}}]}
+            )
+
+        res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_http,
+        )
+        self.assertEqual(res["action"], "alert_sent_and_escalation_started")
+        self.assertEqual(res["ai_slot"], "backup")
+        self.assertEqual(res["ai_model"], "gpt-5-mini")
+        self.assertTrue(res["failover_used"])
+        self.assertEqual(res["primary_error"], "HTTPError(502)")
+        sns.publish.assert_called_once()
+        sfn.start_execution.assert_called_once()
+
+    def test_bedrock_allowlisting_error_fails_over_to_openai_backup(self):
+        os.environ["PRIMARY_AI_PROVIDER"] = "bedrock"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "amazon.nova-lite-v1:0"
+        os.environ["BACKUP_AI_PROVIDER"] = "openai"
+        os.environ["BACKUP_AI_MODEL_ID"] = "gpt-5-mini"
+
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {}
+        bedrock = MagicMock()
+        bedrock.converse.side_effect = RuntimeError("ValidationException: bedrock-allowlisting")
+        sns = MagicMock()
+        sfn = MagicMock()
+        ssm = MagicMock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "sk-backup-key"}}
+
+        def fake_http(url, body, content_type, headers=None):
+            return 200, json.dumps(
+                {"choices": [{"message": {"content": json.dumps({"is_fall": False, "confidence": 0.91, "reason": "Resting on sofa"})}}]}
+            )
+
+        res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1705.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_http,
+        )
+        self.assertEqual(res["action"], "deleted_false_positive")
+        self.assertEqual(res["ai_slot"], "backup")
+        self.assertEqual(res["ai_provider"], "openai")
+        self.assertTrue(res["failover_used"])
+        s3.delete_object.assert_called_once_with(Bucket="my-bucket", Key="events/lr-1/1705.jpg")
+
+    def test_openai_timeout_fails_over_to_bedrock_with_reasoning_content(self):
+        os.environ["PRIMARY_AI_PROVIDER"] = "openai"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "gpt-5-mini"
+        os.environ["BACKUP_AI_PROVIDER"] = "bedrock"
+        os.environ["BACKUP_AI_MODEL_ID"] = "global.amazon.nova-2-lite-v1:0"
+
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {}
+        bedrock = MagicMock()
+        bedrock.converse.return_value = {
+            "output": {
+                "message": {
+                    "content": [
+                        {"reasoningContent": {"reasoningText": {"text": "Checking posture..."}}},
+                        {"text": json.dumps({"is_fall": True, "confidence": 0.95, "reason": "Person collapsed on floor"})},
+                    ]
+                }
+            }
+        }
+        sns = MagicMock()
+        sfn = MagicMock()
+        ssm = MagicMock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "sk-primary-key"}}
+
+        def failing_http(url, body, content_type, headers=None):
+            raise TimeoutError("upstream timeout")
+
+        res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1706.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=failing_http,
+        )
+        self.assertEqual(res["ai_slot"], "backup")
+        self.assertEqual(res["ai_provider"], "bedrock")
+        self.assertEqual(res["ai_model"], "global.amazon.nova-2-lite-v1:0")
+        self.assertTrue(res["failover_used"])
+        self.assertEqual(res["action"], "alert_sent_and_escalation_started")
+
+    def test_optional_backup_provider_and_double_failure_raises(self):
+        # Backup is optional: leaving BACKUP_AI_PROVIDER blank or "none" returns backup_cfg=None
+        os.environ["BACKUP_AI_PROVIDER"] = "none"
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+        p_cfg, b_cfg = verify_app._load_ai_provider_configs()
+        self.assertEqual(p_cfg["provider"], "bedrock")
+        self.assertIsNone(b_cfg)
+
+        # Primary failing with no backup raises a clear RuntimeError without leaking keys
+        os.environ["PRIMARY_AI_PROVIDER"] = "openai"
+        os.environ["PRIMARY_AI_MODEL_ID"] = "gpt-5-mini"
+        os.environ["PRIMARY_AI_BASE_URL"] = "https://primary.example.com/v1"
+        os.environ["BACKUP_AI_PROVIDER"] = "none"
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {}
+        bedrock = MagicMock()
+        sns = MagicMock()
+        sfn = MagicMock()
+        ssm = MagicMock()
+        ssm.get_parameter.return_value = {"Parameter": {"Value": "super-secret-api-key-never-log"}}
+
+        def failing_http(url, body, content_type, headers=None):
+            return 502, "Bad Gateway"
+
+        with self.assertRaises(RuntimeError) as ctx_no_backup:
+            verify_app.process_s3_event(
+                "my-bucket",
+                "events/lr-1/1707.jpg",
+                clients=(s3, ddb, bedrock, sns, sfn, ssm),
+                http_request=failing_http,
+            )
+        self.assertIn("no backup", str(ctx_no_backup.exception))
+        self.assertNotIn("super-secret-api-key-never-log", str(ctx_no_backup.exception))
+
+        # When backup IS configured and both fail, raises RuntimeError mentioning both without leaking keys
+        os.environ["BACKUP_AI_PROVIDER"] = "bedrock"
+        os.environ["BACKUP_AI_MODEL_ID"] = "amazon.nova-lite-v1:0"
+        bedrock.converse.side_effect = RuntimeError("Bedrock down")
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg")}
+
+        with self.assertRaises(RuntimeError) as ctx:
+            verify_app.process_s3_event(
+                "my-bucket",
+                "events/lr-1/1708.jpg",
+                clients=(s3, ddb, bedrock, sns, sfn, ssm),
+                http_request=failing_http,
+            )
+        self.assertIn("Both primary", str(ctx.exception))
+        self.assertNotIn("super-secret-api-key-never-log", str(ctx.exception))
+
+    def test_config_ui_login_and_save_to_ssm_without_hardcoded_defaults(self):
+        import urllib.parse
+
+        os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
+        os.environ["PRIMARY_AI_MODEL_ID"] = ""
+        os.environ["PRIMARY_AI_BASE_URL"] = ""
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+        os.environ["BACKUP_AI_BASE_URL"] = ""
+
+        # 1. Disabled when ADMIN_PASSWORD is blank
+        os.environ["ADMIN_PASSWORD"] = ""
+        resp_disabled = config_app.handle_config_request(
+            {"rawPath": "/prod/admin/ai", "requestContext": {"http": {"method": "GET"}}}
+        )
+        self.assertEqual(resp_disabled["statusCode"], 503)
+
+        # 2. Unauthenticated GET renders login form
+        os.environ["ADMIN_PASSWORD"] = "family-secret-pass"
+        resp_login_page = config_app.handle_config_request(
+            {"rawPath": "/prod/admin/ai", "requestContext": {"http": {"method": "GET"}}}
+        )
+        self.assertEqual(resp_login_page["statusCode"], 200)
+        self.assertIn("action='/prod/admin/ai/login'", resp_login_page["body"])
+
+        # 3. Wrong password rejected
+        resp_bad = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=wrong",
+            },
+            now=1000,
+        )
+        self.assertEqual(resp_bad["statusCode"], 403)
+
+        # 4. Valid password sets signed HttpOnly cookie & redirects
+        resp_ok_login = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=family-secret-pass",
+            },
+            now=1000,
+        )
+        self.assertEqual(resp_ok_login["statusCode"], 303)
+        self.assertEqual(resp_ok_login["headers"]["Location"], "/prod/admin/ai")
+        set_cookie = resp_ok_login["cookies"][0]
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("Secure", set_cookie)
+        cookie_pair = set_cookie.split(";", 1)[0]
+
+        # 5. Authenticated GET shows blank user-entered inputs (no pre-filled URL or model suggestions)
+        ssm_store = {}
+        ssm = MagicMock()
+
+        def fake_get(Name, WithDecryption=False):
+            if Name not in ssm_store:
+                raise KeyError(Name)
+            return {"Parameter": {"Value": ssm_store[Name]["Value"]}}
+
+        def fake_put(Name, Value, Type="String", Overwrite=True):
+            ssm_store[Name] = {"Value": Value, "Type": Type}
+
+        ssm.get_parameter.side_effect = fake_get
+        ssm.put_parameter.side_effect = fake_put
+
+        resp_form = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "GET"}},
+                "cookies": [cookie_pair],
+            },
+            ssm_client=ssm,
+            now=1010,
+        )
+        self.assertEqual(resp_form["statusCode"], 200)
+        self.assertIn("OpenAI-compatible", resp_form["body"])
+        self.assertNotIn("gpt-4o", resp_form["body"])
+        self.assertNotIn("gpt-5-mini", resp_form["body"])
+        self.assertNotIn("api.openai.com", resp_form["body"])
+
+        # 6. Enabling backup with missing fields is rejected with 400
+        bad_form = urllib.parse.urlencode(
+            {
+                "primary_provider": "openai",
+                "primary_base_url": "https://my-provider.example.com/v1",
+                "primary_model_id": "my-vision-v1",
+                "primary_api_key": "secret-1",
+                "backup_provider": "openai",
+                "backup_base_url": "",
+                "backup_model_id": "",
+                "backup_api_key": "",
+            }
+        )
+        resp_invalid = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": bad_form,
+            },
+            ssm_client=ssm,
+            now=1020,
+        )
+        self.assertEqual(resp_invalid["statusCode"], 400)
+        self.assertEqual(ssm_store, {})
+
+        # 6b. Saving Primary-only (backup_provider=none) succeeds cleanly!
+        primary_only_form = urllib.parse.urlencode(
+            {
+                "primary_provider": "openai",
+                "primary_base_url": "https://custom-a.example.com/v1",
+                "primary_model_id": "custom-vision-a",
+                "primary_api_key": "sk-secret-primary-only",
+                "backup_provider": "none",
+                "backup_base_url": "",
+                "backup_model_id": "",
+                "backup_api_key": "",
+            }
+        )
+        resp_primary_only = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": primary_only_form,
+            },
+            ssm_client=ssm,
+            now=1025,
+        )
+        self.assertEqual(resp_primary_only["statusCode"], 200)
+        p_only_cfg, b_only_cfg = verify_app._load_ai_provider_configs(ssm_client=ssm)
+        self.assertEqual(p_only_cfg["model_id"], "custom-vision-a")
+        self.assertIsNone(b_only_cfg)
+        verify_app._SSM_CONFIG_CACHE.clear()
+        verify_app._SSM_KEY_CACHE.clear()
+
+        # 7. Valid save writes SecureString keys + String JSON config (never echoing keys in HTML or JSON)
+        valid_form = urllib.parse.urlencode(
+            {
+                "primary_provider": "openai",
+                "primary_base_url": "https://custom-a.example.com/v1",
+                "primary_model_id": "custom-vision-a",
+                "primary_api_key": "sk-secret-primary-xyz",
+                "backup_provider": "openai",
+                "backup_base_url": "https://custom-b.example.com/v1",
+                "backup_model_id": "custom-vision-b",
+                "backup_api_key": "sk-secret-backup-abc",
+            }
+        )
+        resp_saved = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": valid_form,
+            },
+            ssm_client=ssm,
+            now=1030,
+        )
+        self.assertEqual(resp_saved["statusCode"], 200)
+        self.assertNotIn("sk-secret-primary-xyz", resp_saved["body"])
+        self.assertNotIn("sk-secret-backup-abc", resp_saved["body"])
+        self.assertEqual(ssm_store["/openfallguard/primary-ai-api-key"]["Type"], "SecureString")
+        self.assertEqual(ssm_store["/openfallguard/backup-ai-api-key"]["Type"], "SecureString")
+        self.assertEqual(ssm_store["/openfallguard/ai-config"]["Type"], "String")
+        self.assertNotIn("sk-secret-primary-xyz", ssm_store["/openfallguard/ai-config"]["Value"])
+
+        # 8. VerifyFunction dynamically loads the saved SSM config & key (even with blank env vars!)
+        res_primary_cfg, res_backup_cfg = verify_app._load_ai_provider_configs(ssm_client=ssm)
+        self.assertEqual(res_primary_cfg["base_url"], "https://custom-a.example.com/v1")
+        self.assertEqual(res_primary_cfg["model_id"], "custom-vision-a")
+        self.assertEqual(res_backup_cfg["base_url"], "https://custom-b.example.com/v1")
+        self.assertEqual(res_backup_cfg["model_id"], "custom-vision-b")
+
+        # 9. Key cache expires after TTL so updated keys take effect live without redeploying
+        os.environ["SSM_CACHE_TTL_SECONDS"] = "60"
+        k1 = verify_app._get_ssm_api_key(ssm, "/openfallguard/primary-ai-api-key", now=2000.0)
+        self.assertEqual(k1, "sk-secret-primary-xyz")
+        ssm_store["/openfallguard/primary-ai-api-key"]["Value"] = "sk-rotated-new-key"
+        # Within 60s returns cached
+        self.assertEqual(verify_app._get_ssm_api_key(ssm, "/openfallguard/primary-ai-api-key", now=2030.0), "sk-secret-primary-xyz")
+        # After 60s fetches updated key
+        self.assertEqual(verify_app._get_ssm_api_key(ssm, "/openfallguard/primary-ai-api-key", now=2065.0), "sk-rotated-new-key")
 
 
 if __name__ == "__main__":

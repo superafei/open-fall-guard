@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: OpenFallGuard - Home-Camera-to-Bedrock Fall Verification with Multi-Frame Burst, Telegram/Webhook, Bot-Safe Ack, Two-Stage Escalation, Heartbeat & Weekly Digest
+Description: OpenFallGuard - Home-Camera Fall Verification (Primary + Optional Backup AI Providers) with Multi-Frame Burst, Telegram/Webhook, Bot-Safe Ack, Two-Stage Escalation, Heartbeat & Weekly Digest
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -14,7 +14,20 @@ Metadata:
           - WebhookUrl
           - WeeklyDigestTemplate
       - Label:
-          default: 2. Optional Escalation (Phone Call / Pushover Emergency / Backup Contact)
+          default: 2. AI Verification Providers (Web UI at /admin/ai OR Parameters; Keys Stored in Free SSM Parameter Store)
+        Parameters:
+          - AdminPassword
+          - PrimaryAiProvider
+          - PrimaryAiModelId
+          - PrimaryAiBaseUrl
+          - PrimaryAiApiKeyParam
+          - BackupAiProvider
+          - BackupAiModelId
+          - BackupAiBaseUrl
+          - BackupAiApiKeyParam
+          - MinConfidence
+      - Label:
+          default: 3. Optional Escalation (Phone Call / Pushover Emergency / Backup Contact)
         Parameters:
           - EscalationWaitSeconds
           - BackupEscalationWaitSeconds
@@ -29,12 +42,10 @@ Metadata:
           - PushoverUserKey
           - PushoverBackupUserKey
       - Label:
-          default: 3. Optional Offline Heartbeat & AI Tuning
+          default: 4. Optional Offline Heartbeat Monitor
         Parameters:
           - HeartbeatApiKey
           - HeartbeatTimeoutMinutes
-          - BedrockModelId
-          - MinConfidence
 
 Parameters:
   AlertEmail:
@@ -58,14 +69,56 @@ Parameters:
     Type: String
     Default: concise
     Description: Weekly health digest template name (concise, warm_family, detailed_metrics, off, or a custom name in artifacts/templates/weekly_digest/)
-  BedrockModelId:
+  AdminPassword:
     Type: String
-    Default: amazon.nova-lite-v1:0
-    Description: Multimodal Bedrock model ID for secondary fall verification
+    Default: ""
+    NoEcho: true
+    Description: Optional password to enable the /admin/ai Web Settings UI (configure Primary/Backup Base URL, Model ID, and API keys into free SSM Parameter Store). Leave blank to disable the web UI.
+  PrimaryAiProvider:
+    Type: String
+    Default: openai
+    AllowedValues:
+      - openai
+      - bedrock
+    Description: Primary vision AI mode (openai = any OpenAI-compatible Chat Completions API; bedrock = Amazon Bedrock Converse). Can be managed live via /admin/ai.
+  PrimaryAiModelId:
+    Type: String
+    Default: ""
+    Description: Primary vision model ID (leave blank if configuring via /admin/ai Web UI)
+  PrimaryAiBaseUrl:
+    Type: String
+    Default: ""
+    Description: Primary OpenAI-compatible Base URL (leave blank if configuring via /admin/ai Web UI or using bedrock)
+  PrimaryAiApiKeyParam:
+    Type: String
+    Default: /openfallguard/primary-ai-api-key
+    AllowedPattern: "^/openfallguard/[A-Za-z0-9._/-]+$"
+    Description: AWS SSM Parameter Store (Standard SecureString, $0/month) path storing the primary OpenAI-compatible API key. Ignored when bedrock.
+  BackupAiProvider:
+    Type: String
+    Default: none
+    AllowedValues:
+      - none
+      - openai
+      - bedrock
+    Description: Optional backup vision AI mode (none, openai, or bedrock) used automatically if Primary returns HTTP 502 or any error. Can be managed live via /admin/ai.
+  BackupAiModelId:
+    Type: String
+    Default: ""
+    Description: Optional backup vision model ID (leave blank if disabled or configuring via /admin/ai Web UI)
+  BackupAiBaseUrl:
+    Type: String
+    Default: ""
+    Description: Optional backup OpenAI-compatible Base URL (leave blank if disabled, configuring via /admin/ai Web UI, or using bedrock)
+  BackupAiApiKeyParam:
+    Type: String
+    Default: /openfallguard/backup-ai-api-key
+    AllowedPattern: "^/openfallguard/[A-Za-z0-9._/-]+$"
+    Description: AWS SSM Parameter Store (Standard SecureString, $0/month) path storing the backup OpenAI-compatible API key. Ignored when bedrock.
   MinConfidence:
     Type: String
     Default: "0.75"
-    Description: Minimum Bedrock confidence score (0.0-1.0) required to trigger an alert
+    Description: Minimum AI confidence score (0.0-1.0) required to trigger an alert
   EscalationWaitSeconds:
     Type: Number
     Default: 120
@@ -244,6 +297,65 @@ Resources:
             Path: /events/{event_id}
             Method: POST
 
+  ConfigFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/config/
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          ADMIN_PASSWORD: !Ref AdminPassword
+          AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
+          PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
+          PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
+          PRIMARY_AI_API_KEY_SSM_PARAM: !Ref PrimaryAiApiKeyParam
+          BACKUP_AI_PROVIDER: !Ref BackupAiProvider
+          BACKUP_AI_MODEL_ID: !Ref BackupAiModelId
+          BACKUP_AI_BASE_URL: !Ref BackupAiBaseUrl
+          BACKUP_AI_API_KEY_SSM_PARAM: !Ref BackupAiApiKeyParam
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+                - ssm:PutParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Encrypt
+                - kms:Decrypt
+                - kms:GenerateDataKey
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+      Events:
+        GetAiConfigPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai
+            Method: GET
+        PostAiConfigPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai
+            Method: POST
+        PostAiConfigLogin:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai/login
+            Method: POST
+        PostAiConfigLogout:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai/logout
+            Method: POST
+
   HeartbeatFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -375,12 +487,21 @@ Resources:
     Properties:
       CodeUri: src/verify/
       Handler: app.lambda_handler
+      Timeout: 60
       Environment:
         Variables:
           DEVICES_TABLE: !Ref DevicesTable
           EVENTS_TABLE: !Ref EventsTable
           ALERT_TOPIC_ARN: !Ref AlertTopic
-          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
+          PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
+          PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
+          PRIMARY_AI_API_KEY_SSM_PARAM: !Ref PrimaryAiApiKeyParam
+          BACKUP_AI_PROVIDER: !Ref BackupAiProvider
+          BACKUP_AI_MODEL_ID: !Ref BackupAiModelId
+          BACKUP_AI_BASE_URL: !Ref BackupAiBaseUrl
+          BACKUP_AI_API_KEY_SSM_PARAM: !Ref BackupAiApiKeyParam
           MIN_CONFIDENCE: !Ref MinConfidence
           ESCALATION_STATE_MACHINE_ARN: !Ref EscalationStateMachine
           ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
@@ -401,6 +522,17 @@ Resources:
               Action:
                 - bedrock:InvokeModel
               Resource: "*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
         - DynamoDBCrudPolicy:
             TableName: !Ref DevicesTable
         - DynamoDBWritePolicy:
@@ -448,6 +580,9 @@ Outputs:
   AckApiBaseUrl:
     Description: Base URL for human confirmation page (GET view / POST ack)
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  AdminAiConfigUrl:
+    Description: Protected Web UI to manage Primary & Backup AI Base URL, Model ID, and SSM API keys (requires AdminPassword)
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
   HeartbeatApiBaseUrl:
     Description: Base URL for home box heartbeat pings (POST /heartbeat/{device_id})
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/heartbeat"

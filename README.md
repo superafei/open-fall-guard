@@ -13,7 +13,7 @@ Camera-based fall detectors often cry wolf: a person lying on the sofa, bending 
 OpenFallGuard uses **two passes**:
 
 1. **A small program on a mini PC at home** watches your camera and only picks out "someone might be lying on the floor". This is cheap and runs locally.
-2. **Cloud AI (Amazon Bedrock)** then looks at a short **3-photo sequence** (spaced 1.5 seconds apart) alongside any normal room reference photos you provide, deciding if it is a real fall. If not, all photos are **deleted immediately** and nobody is bothered.
+2. **Cloud AI (Primary + Optional Backup Failover)** then looks at a short **3-photo sequence** (spaced 1.5 seconds apart) alongside any normal room reference photos you provide, deciding if it is a real fall. Any **OpenAI-compatible vision API** and **Amazon Bedrock** are equal peers—you enter your own Base URL, Model ID, and API Secret Key in the built-in `/admin/ai` settings page (saved encrypted in AWS SSM Parameter Store at **US$0/month**). If you configure an optional backup model, any HTTP 502 or error on Primary **automatically fails over to Backup**. If not a fall, all photos are **deleted immediately** and nobody is bothered.
 
 If it *is* a real fall, you get an instant **Telegram family-group alert with the 3 photos** (and/or Email & Webhook). On the confirmation page you can tap **Confirm** or **False Positive** (which optionally saves that snapshot into your private AI prompt reference folder so similar false alarms stop happening). If nobody responds within 2 minutes, the system escalates to **Pushover Emergency** (bypasses silent mode) and/or an **automated phone call** (AWS Voice or Twilio), and after another 2 minutes alerts your **backup family contact**.
 
@@ -73,6 +73,7 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 - Normal days: almost free (most months fall inside AWS free tiers or cost a few cents).
 - Each camera alert (3-photo sequence + reference photos): a fraction of a cent for the AI check.
+- **AI API key storage (AWS SSM Parameter Store Standard Tier `SecureString`)**: **US$0.00/month** (encrypted at rest using AWS-managed KMS; zero Secrets Manager fee).
 - **Telegram / Webhook / Weekly Health Digest**: US$0.00/month.
 - **Offline heartbeat monitor**: checks every 15 min (~2,880 tiny Lambda runs/month), effectively US$0.00–$0.01/month within AWS free tiers.
 - **Backup contact escalation**: adds 3 Step Functions transitions only on unacknowledged falls (effectively US$0.00/month).
@@ -83,20 +84,18 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 ## Quickstart (Simplified Setup)
 
-### Step 1. Turn on the AI model
+### Step 1. Deploy the cloud part (zero interactive wizard!)
 
-In the AWS console, switch to the nearest AWS region or your preferred region — for example, **Canada (Central) `ca-central-1`** — open **Amazon Bedrock → Model access**, and enable **Amazon Nova Lite**.
-
-### Step 2. Deploy the cloud part (zero interactive wizard!)
-
-Instead of answering 20 prompts in `sam deploy --guided`, copy the ready-made minimal config file:
+Copy the minimal config file:
 
 ```bash
 cd cloud
 cp samconfig.toml.example samconfig.toml
 ```
 
-Open `cloud/samconfig.toml` and fill in your `AlertEmail` (the **only required field**). Optionally add `TelegramBotToken` + `TelegramChatId` for instant family-group photo alerts, or change `WeeklyDigestTemplate` (`concise`, `warm_family`, `detailed_metrics`, or `off`).
+Open `cloud/samconfig.toml` and fill in:
+- `AlertEmail`: your email for alerts and digests
+- `AdminPassword`: a strong password to unlock the built-in `/admin/ai` AI settings web page
 
 Then deploy:
 
@@ -107,12 +106,20 @@ sam build && sam deploy
 > Click the AWS SNS confirmation link sent to your email so email alerts are activated.
 
 Write down from **Outputs**:
+- `AdminAiConfigUrl`: web page to configure Primary & Backup AI endpoints and API keys
 - `EventsBucketName`
 - `HomeDevicePutOnlyPolicyArn`
 - `HeartbeatApiBaseUrl` (optional, only if you enabled `HeartbeatApiKey`)
 
+### Step 2. Configure Primary & Optional Backup AI in the Web UI (US$0/month SSM storage)
+
+Open **`AdminAiConfigUrl`** in your browser, sign in once with `AdminPassword`, and enter your **Primary** (and optional **Backup**) AI settings:
+- **OpenAI-compatible mode** (`openai`): fill in your provider's **Base URL** (the system calls `<Base URL>/chat/completions` with vision/image input), **Model ID**, and **API Secret Key**.
+- **Amazon Bedrock mode** (`bedrock`): fill in your Bedrock **Model ID** (authenticates via IAM Role, no API key needed).
+- Click **Save Configuration to AWS SSM**. Keys are stored encrypted as **AWS SSM Parameter Store Standard `SecureString` (US$0.00/month)**, never displayed again, and take effect automatically within 60 seconds with **no redeploy needed** whenever you rotate keys or switch models.
+
 <details>
-<summary>All optional cloud parameters (Escalation, Pushover, Twilio, Webhook, Heartbeat)</summary>
+<summary>All cloud parameters (Primary/Backup AI, Escalation, Pushover, Twilio, Webhook, Heartbeat)</summary>
 
 | Group | Parameter | Notes |
 |---|---|---|
@@ -120,6 +127,10 @@ Write down from **Outputs**:
 | Core | `TelegramBotToken`, `TelegramChatId` | Instant family-group alerts with 3 photos + closure notices. |
 | Core | `WebhookUrl` | Generic JSON webhook (Discord / Slack / Feishu / WeCom / Home Assistant). |
 | Core | `WeeklyDigestTemplate` | `concise` (default), `warm_family`, `detailed_metrics`, `off`, or custom filename in `artifacts/templates/weekly_digest/`. |
+| AI | `AdminPassword` | Enables the `/admin/ai` web page to manage Primary/Backup Base URL, Model ID, and SSM API keys live (leave blank to disable UI). |
+| AI | `PrimaryAiProvider`, `PrimaryAiModelId`, `PrimaryAiBaseUrl`, `PrimaryAiApiKeyParam` | Optional parameter fallback if not using `/admin/ai` UI (`openai` or `bedrock`). |
+| AI | `BackupAiProvider`, `BackupAiModelId`, `BackupAiBaseUrl`, `BackupAiApiKeyParam` | **Optional** backup AI (`none`, `openai`, or `bedrock`; configured via `/admin/ai` UI or parameters) used automatically on HTTP 502 or any primary error. |
+| AI | `MinConfidence` | Minimum AI confidence score (default `0.75`). |
 | Escalation | `EscalationWaitSeconds`, `BackupEscalationWaitSeconds` | Primary & backup wait timers (default `120`s each). |
 | Escalation | `VoiceProvider` | `aws` (default) or `twilio`. |
 | Escalation | `EmergencyPhoneNumber`, `BackupEmergencyPhoneNumber` | E.164 numbers, e.g. `+19025551234`. |

@@ -13,7 +13,7 @@
 OpenFallGuard 用**两道筛选**：
 
 1. **家里的小主机**上跑一个小程序，看着摄像头画面，只挑出"可能有人躺在地上"的瞬间。这一步便宜，在本地完成。
-2. **云端 AI（Amazon Bedrock）** 再看一组**连续 3 张照片**（间隔 1.5 秒）以及你提供的房间参考图，判断是否真的是跌倒。如果不是，3 张照片会**立刻全部删除**，不会打扰任何人。
+2. **云端 AI（主模型 + 可选备用模型冗余）** 再看一组**连续 3 张照片**（间隔 1.5 秒）以及你提供的房间参考图，判断是否真的是跌倒。支持任意 **OpenAI 兼容多模态视觉接口** 与 **Amazon Bedrock** 同等自由组合——登录内置的 `/admin/ai` 配置页即可自行填写主模型（及可选备用模型）的 Base URL、Model ID 和 API Secret Key（加密存入 **AWS SSM Parameter Store，0 美元/月**）。如配置了备用模型，主模型遇到 502 或任何异常时**自动无缝切换到备用模型**。如果判断不是跌倒，3 张照片会**立刻全部删除**，不会打扰任何人。
 
 如果确实是跌倒，系统会第一时间把 **3 张照片直接发到 Telegram 家庭群**（同时支持邮件与通用 Webhook）。在确认页上你可以选择 **“已确认”** 或 **“误报”**（点击误报并授权后，该图片会归档进你的专属 AI 参考图库，放入后续调用的 prompt 中，越用越准）。如果 2 分钟内没人处理，系统自动升级至可穿透静音模式的 **Pushover 紧急推送** 和/或 **自动电话**（AWS 或 Twilio），再过 2 分钟仍未确认则通知**备用家人联系人**。
 
@@ -70,6 +70,7 @@ OpenFallGuard 用**两道筛选**：
 
 - 平时几乎免费：大多数月份落在 AWS 免费额度内，或只有几分钱。
 - 每次摄像头触发提醒（3 张连续照片 + 参考图）：AI 判断只花不到一分钱。
+- **AI API Key 加密存储（AWS SSM Parameter Store 标准层 `SecureString`）**：**0 美元/月**（默认 AWS 托管 KMS 加密，免 Secrets Manager 月租）。
 - **Telegram / Webhook / 每周健康简报**：0 美元/月。
 - **离线心跳监测**：每 15 分钟检查一次，在 AWS 免费额度内约 0–0.01 美元/月。
 - **备用联系人升级**：只在无人确认的真实跌倒时多出 3 次状态转换，基本免费。
@@ -80,20 +81,18 @@ OpenFallGuard 用**两道筛选**：
 
 ## 快速开始（极简配置流程）
 
-### 第 1 步：开通 AI 模型
+### 第 1 步：部署云端部分（免交互问答）
 
-在 AWS 控制台切换到离你最近的区域或你个人喜欢的区域，比如 **加拿大（中部）`ca-central-1`**，打开 **Amazon Bedrock → Model access（模型访问）**，开通 **Amazon Nova Lite**。
-
-### 第 2 步：部署云端部分（免 20 次交互问答）
-
-不用在 `sam deploy --guided` 里一路狂敲回车，直接复制精简配置模板：
+复制精简配置模板：
 
 ```bash
 cd cloud
 cp samconfig.toml.example samconfig.toml
 ```
 
-编辑 `cloud/samconfig.toml`，填入你的 `AlertEmail`（**唯一必填项**）。建议顺手填上 `TelegramBotToken` 和 `TelegramChatId` 实现家庭群秒级看图，并按喜好选择 `WeeklyDigestTemplate`（`concise` 简洁版、`warm_family` 温暖家人版、`detailed_metrics` 详细数据版，或 `off` 关闭）。
+编辑 `cloud/samconfig.toml`，填入：
+- `AlertEmail`：接收告警与周报的邮箱
+- `AdminPassword`：用于登录内置 `/admin/ai` 配置页面的管理员密码
 
 然后一键部署：
 
@@ -104,12 +103,20 @@ sam build && sam deploy
 > 记得点开 AWS 发到你邮箱的确认链接，邮件提醒才会生效。
 
 部署完成后从 **Outputs（输出）** 记下：
+- `AdminAiConfigUrl`：AI 模型与密钥网页配置地址
 - `EventsBucketName`
 - `HomeDevicePutOnlyPolicyArn`
 - `HeartbeatApiBaseUrl`（仅在设置了 `HeartbeatApiKey` 时需要）
 
+### 第 2 步：打开网页配置主模型与可选备用模型（0 美元/月 SSM 存储）
+
+在浏览器打开 **`AdminAiConfigUrl`**，用 `AdminPassword` 登录一次，自行填写 **主模型（Primary）** 和 **备用模型（Backup，可选，不需要可保持 Disabled）**：
+- **OpenAI 兼容模式（`openai`）**：自行填写你的 **Base URL**（系统会以 OpenAI 兼容格式调用 `<Base URL>/chat/completions` 并传入图像）、**Model ID** 与 **API Secret Key**（页面不内置任何默认 URL 或模型建议，完全由你掌控）。
+- **Amazon Bedrock 模式（`bedrock`）**：填写 Bedrock **Model ID** 即可（走 IAM Role，无需 API Key）。
+- 点击保存后，密钥直接以 **AWS SSM Parameter Store 标准层 `SecureString`（0 美元/月）** 加密保存且永不回显；以后随时换 Key 或换模型，**60 秒内自动热生效，无需重新 `sam deploy`**。
+
 <details>
-<summary>全部可选云端参数一览（电话升级、Pushover、Twilio、Webhook、心跳）</summary>
+<summary>全部云端参数一览（主/备 AI 模型、电话升级、Pushover、Twilio、Webhook、心跳）</summary>
 
 | 分组 | 参数 | 说明 |
 |---|---|---|
@@ -117,6 +124,10 @@ sam build && sam deploy
 | 核心通知 | `TelegramBotToken`、`TelegramChatId` | 家庭群秒发 3 张现场图 + 家人确认闭环通知。 |
 | 核心通知 | `WebhookUrl` | 通用 JSON Webhook（兼容 Discord / Slack / 飞书 / 企业微信 / Home Assistant）。 |
 | 核心通知 | `WeeklyDigestTemplate` | `concise`（默认）、`warm_family`、`detailed_metrics`、`off`，或 `artifacts/templates/weekly_digest/` 下的自定义模板名。 |
+| AI 校验 | `AdminPassword` | 开启 `/admin/ai` 网页管理主/备 Base URL、Model ID 和 SSM 密钥（留空则关闭该页面）。 |
+| AI 校验 | `PrimaryAiProvider`、`PrimaryAiModelId`、`PrimaryAiBaseUrl`、`PrimaryAiApiKeyParam` | 主 AI 参数（如未用 `/admin/ai` 网页配置时可在此填写，`openai` 或 `bedrock`）。 |
+| AI 校验 | `BackupAiProvider`、`BackupAiModelId`、`BackupAiBaseUrl`、`BackupAiApiKeyParam` | **可选**备用 AI（`none` / `openai` / `bedrock`，通过 `/admin/ai` 或参数配置），主模型出现 502 或任意异常时自动切换。 |
+| AI 校验 | `MinConfidence` | 触发告警的最低置信度（默认 `0.75`）。 |
 | 升级外呼 | `EscalationWaitSeconds`、`BackupEscalationWaitSeconds` | 主/备等待秒数（默认各 `120` 秒）。 |
 | 升级外呼 | `VoiceProvider` | `aws`（默认）或 `twilio`。 |
 | 升级外呼 | `EmergencyPhoneNumber`、`BackupEmergencyPhoneNumber` | 国际格式主/备电话，例如 `+19025551234`。 |
