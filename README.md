@@ -217,3 +217,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 See [AGENTS.md](AGENTS.md) for the architecture and coding rules.
+
+## License
+
+Released under the [MIT License](LICENSE).

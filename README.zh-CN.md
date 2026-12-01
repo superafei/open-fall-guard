@@ -214,3 +214,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 架构和代码规范见 [AGENTS.md](AGENTS.md)。
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源，欢迎自由使用与修改。
