@@ -15,6 +15,7 @@ logger.setLevel(logging.INFO)
 SUPPORTED_AI_PROVIDERS = {"openai", "bedrock"}
 SUPPORTED_VOICE_PROVIDERS = {"none", "twilio", "aws"}
 E164_RE = re.compile(r"^\+[1-9][0-9]{6,14}$")
+TWILIO_SID_RE = re.compile(r"^AC[A-Za-z0-9]{16,64}$")
 TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 SESSION_COOKIE_NAME = "ofg_admin"
 SESSION_TTL_SECONDS = 43200  # 12 hours
@@ -377,7 +378,7 @@ def _render_config_page(
         f"<div><label for='voice_origination_number'><strong>AWS Voice Origination Number</strong> (AWS mode)</label>"
         f"<input id='voice_origination_number' name='voice_origination_number' type='tel' value='{html.escape(str(esc_cfg.get('voice_origination_number', '')))}' autocomplete='off'/></div>"
         "</div>"
-        f"<label for='twilio_account_sid'><strong>Twilio Account SID</strong> — {_secret_badge(secret_flags.get('twilio_account_sid', False))}</label>"
+        f"<label for='twilio_account_sid'><strong>Twilio Account SID (starts with AC...)</strong> — {_secret_badge(secret_flags.get('twilio_account_sid', False))}</label>"
         "<input id='twilio_account_sid' name='twilio_account_sid' type='password' value='' autocomplete='new-password'/>"
         f"<label for='twilio_auth_token'><strong>Twilio Auth Token</strong> — {_secret_badge(secret_flags.get('twilio_auth_token', False))}</label>"
         "<input id='twilio_auth_token' name='twilio_auth_token' type='password' value='' autocomplete='new-password'/>"
@@ -530,10 +531,16 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None) -> dict
                     or _validate_phone(twilio_from, "Twilio From Number")
                 )
             if not err and v_provider == "twilio":
+                tw_sid = str(merged_secrets.get("twilio_account_sid") or "").strip()
+                tw_tok = str(merged_secrets.get("twilio_auth_token") or "").strip()
                 if not primary_phone or not twilio_from:
                     err = "Twilio Voice requires Primary Phone and Twilio From Number in E.164 format."
-                elif not merged_secrets.get("twilio_account_sid") or not merged_secrets.get("twilio_auth_token"):
+                elif not tw_sid or not tw_tok:
                     err = "Twilio Voice requires Twilio Account SID and Twilio Auth Token."
+                elif not TWILIO_SID_RE.match(tw_sid):
+                    err = "Twilio Account SID must start with 'AC' and contain only letters/digits (no spaces)."
+                elif any(ch.isspace() for ch in tw_tok):
+                    err = "Twilio Auth Token must not contain spaces."
             if not err and v_provider == "aws":
                 if not primary_phone or not aws_orig:
                     err = "AWS Voice requires Primary Phone and AWS Voice Origination Number in E.164 format."

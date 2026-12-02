@@ -51,8 +51,8 @@ SYSTEM_PROMPT = (
     "unless there is clear new evidence of an accidental fall onto the floor. "
     "Distinguish an accidental fall onto the floor from normal activities such as lying on a bed or sofa, "
     "sitting in a chair, bending briefly, or pets on the floor. "
-    "Respond ONLY with a valid JSON object matching this exact schema: "
-    '{"is_fall": true/false, "confidence": 0.0-1.0, "reason": "brief objective observation"}'
+    'Respond ONLY with a valid JSON object matching this exact schema (write "reason" first so your observation guides your decision): '
+    '{"reason": "brief objective observation", "is_fall": true/false, "confidence": 0.0-1.0}'
 )
 
 

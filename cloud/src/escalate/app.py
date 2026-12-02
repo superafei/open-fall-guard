@@ -2,7 +2,9 @@ import base64
 import json
 import logging
 import os
+import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from xml.sax.saxutils import escape as xml_escape
@@ -11,6 +13,8 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
+TWILIO_TRIAL_FALLBACK_URL = "https://webhooks.twilio.com/v1/Voice/Template/voice_speech_recognition"
+PHONE_SCRUB_RE = re.compile(r"\+?\d{7,15}")
 DEFAULT_SSM_CACHE_TTL_SECONDS = 60
 _SSM_CACHE = {}
 DISCLAIMER = (
@@ -147,6 +151,46 @@ def _place_aws_voice_call(voice_client, dest_phone: str, orig_phone: str, script
     )
 
 
+def _read_http_error_body(exc: urllib.error.HTTPError) -> str:
+    cached = getattr(exc, "_cached_body_text", None)
+    if cached is not None:
+        return cached
+    try:
+        raw = exc.read()
+        text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw or "")
+    except Exception:
+        text = ""
+    try:
+        setattr(exc, "_cached_body_text", text)
+    except Exception:
+        pass
+    return text
+
+
+def _format_twilio_error_detail(raw_body: str) -> str:
+    if not raw_body:
+        return ""
+    try:
+        data = json.loads(raw_body)
+        if isinstance(data, dict):
+            code = data.get("code")
+            msg = PHONE_SCRUB_RE.sub("[PHONE]", str(data.get("message", "")))[:160]
+            parts = []
+            if code is not None:
+                parts.append(f"code={code}")
+            if msg:
+                parts.append(f"msg={msg}")
+            if parts:
+                return ", ".join(parts)
+    except Exception:
+        pass
+    return ""
+
+
+def _is_twilio_trial_twiml_restriction(status_code: int, raw_body: str) -> bool:
+    return status_code == 400 and "trial" in str(raw_body or "").lower()
+
+
 def _place_twilio_voice_call(
     http_post,
     account_sid: str,
@@ -154,17 +198,54 @@ def _place_twilio_voice_call(
     from_number: str,
     dest_phone: str,
     script: str,
-) -> None:
+) -> bool:
+    """Place a Twilio Voice call using inline TwiML; silently fall back to Trial Url on Trial 400 restriction.
+
+    Returns True if Trial fallback Url was used, False if full inline TwiML succeeded.
+    """
     url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Calls.json"
     basic_auth = base64.b64encode(f"{account_sid}:{auth_token}".encode("utf-8")).decode("ascii")
-    twiml = f'<Response><Say voice="alice">{script}</Say></Response>'
-    status, _ = http_post(
-        url,
-        {"To": dest_phone, "From": from_number, "Twiml": twiml},
-        headers={"Authorization": f"Basic {basic_auth}"},
-    )
-    if status < 200 or status >= 300:
-        raise RuntimeError(f"Twilio Voice API returned HTTP {status}")
+    headers = {"Authorization": f"Basic {basic_auth}"}
+    twiml = f"<Response><Say>{script}</Say></Response>"
+
+    should_retry_trial_url = False
+    try:
+        status, resp_body = http_post(
+            url,
+            {"To": dest_phone, "From": from_number, "Twiml": twiml},
+            headers=headers,
+        )
+        if 200 <= status < 300:
+            return False
+        if _is_twilio_trial_twiml_restriction(status, resp_body):
+            should_retry_trial_url = True
+        else:
+            detail = _format_twilio_error_detail(resp_body)
+            suffix = f" ({detail})" if detail else ""
+            raise RuntimeError(f"Twilio Voice API returned HTTP {status}{suffix}")
+    except urllib.error.HTTPError as exc:
+        err_body = _read_http_error_body(exc)
+        if _is_twilio_trial_twiml_restriction(exc.code, err_body):
+            should_retry_trial_url = True
+        else:
+            raise
+
+    if should_retry_trial_url:
+        logger.warning(
+            "Twilio Trial account restricted inline TwiML; silently retrying with Twilio Trial fallback Url "
+            "(upgrade Twilio account to speak custom room/fall details)"
+        )
+        status, resp_body = http_post(
+            url,
+            {"To": dest_phone, "From": from_number, "Url": TWILIO_TRIAL_FALLBACK_URL},
+            headers=headers,
+        )
+        if 200 <= status < 300:
+            return True
+        detail = _format_twilio_error_detail(resp_body)
+        suffix = f" ({detail})" if detail else ""
+        raise RuntimeError(f"Twilio Trial fallback call returned HTTP {status}{suffix}")
+    return False
 
 
 def _send_pushover_emergency(
@@ -201,6 +282,13 @@ def _send_pushover_emergency(
     status, _ = http_post(PUSHOVER_API_URL, payload)
     if status < 200 or status >= 300:
         raise RuntimeError(f"Pushover API returned HTTP {status}")
+
+
+def _describe_error_safely(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = _format_twilio_error_detail(_read_http_error_body(exc))
+        return f"HTTPError({exc.code}, {detail})" if detail else f"HTTPError({exc.code})"
+    return type(exc).__name__
 
 
 def _voice_driver_ready(voice_provider: str, orig_phone: str, twilio_sid: str, twilio_token: str, twilio_from: str) -> bool:
@@ -313,7 +401,7 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
                 event_id,
                 normalized_stage,
                 voice_provider,
-                type(exc).__name__,
+                _describe_error_safely(exc),
             )
 
     if pushover_app_token and target_pushover_key:
@@ -336,7 +424,7 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
                 "Pushover notification failed event_id=%s stage=%s error=%s",
                 event_id,
                 normalized_stage,
-                type(exc).__name__,
+                _describe_error_safely(exc),
             )
 
     if triggered_channels:

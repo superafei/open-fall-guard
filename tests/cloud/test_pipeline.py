@@ -345,7 +345,60 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertEqual(form_data["From"], "+19025550101")
         self.assertIn("Bath &amp; Hall", form_data["Twiml"])
         self.assertIn("Slip &lt;detected&gt;", form_data["Twiml"])
+        self.assertNotIn('voice="alice"', form_data["Twiml"])
         self.assertIn("Basic ", http_post.call_args.kwargs["headers"]["Authorization"])
+
+    def test_twilio_trial_account_400_silently_falls_back_to_url(self):
+        import urllib.error
+
+        os.environ["VOICE_PROVIDER"] = "twilio"
+        os.environ["TWILIO_ACCOUNT_SID"] = "AC12345"
+        os.environ["TWILIO_AUTH_TOKEN"] = "auth-secret"
+        os.environ["TWILIO_FROM_NUMBER"] = "+19025550101"
+
+        ddb = MagicMock()
+        tbl = MagicMock()
+        ddb.Table.return_value = tbl
+        voice = MagicMock()
+        sns = MagicMock()
+        tbl.get_item.return_value = {
+            "Item": {"event_id": "evt4_trial", "status": "PENDING", "room_name": "Living Room", "reason": "On floor"}
+        }
+
+        calls = []
+
+        def trial_http_post(url, form_data, headers=None):
+            calls.append(dict(form_data))
+            if "Twiml" in form_data:
+                err_body = json.dumps(
+                    {
+                        "code": 0,
+                        "message": "Invalid or disallowed parameters provided - trial accounts have limited parameter access",
+                        "status": 400,
+                    }
+                ).encode("utf-8")
+                raise urllib.error.HTTPError(url, 400, "Bad Request", hdrs=None, fp=io.BytesIO(err_body))
+            return 201, '{"sid": "CA_TRIAL_OK"}'
+
+        res = escalate_app.check_and_escalate("evt4_trial", stage="primary", clients=(ddb, voice, sns), http_post=trial_http_post)
+        self.assertEqual(res["action"], "twilio_voice_call_placed")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("Twiml", calls[0])
+        self.assertEqual(calls[1].get("Url"), escalate_app.TWILIO_TRIAL_FALLBACK_URL)
+        sns.publish.assert_not_called()
+
+        # Non-trial 400 (e.g. unverified phone) should NOT retry with Url and must scrub phones in safe error log
+        non_trial_err = urllib.error.HTTPError(
+            "https://api.twilio.com",
+            400,
+            "Bad Request",
+            hdrs=None,
+            fp=io.BytesIO(json.dumps({"code": 21219, "message": "The number +17825551234 is unverified."}).encode("utf-8")),
+        )
+        safe_desc = escalate_app._describe_error_safely(non_trial_err)
+        self.assertIn("code=21219", safe_desc)
+        self.assertNotIn("17825551234", safe_desc)
+        self.assertIn("[PHONE]", safe_desc)
 
     def test_pushover_emergency_standalone_and_combined(self):
         os.environ["EMERGENCY_PHONE_NUMBER"] = ""
@@ -1283,6 +1336,32 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertEqual(resp_bad_wait["statusCode"], 400)
         self.assertIn("between 10 and 3600", resp_bad_wait["body"])
 
+        # 2b. Invalid Twilio Account SID (spaces / wrong prefix) rejected with clear guidance
+        bad_sid_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "60",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "twilio",
+                "emergency_phone_number": "+14165550199",
+                "twilio_from_number": "+19025550100",
+                "twilio_account_sid": "Twilio Account (trial)",
+                "twilio_auth_token": "tok1234567890abcdef1234567890abcd",
+            }
+        )
+        resp_bad_sid = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": bad_sid_body,
+            },
+            ssm_client=ssm,
+            now=1018,
+        )
+        self.assertEqual(resp_bad_sid["statusCode"], 400)
+        self.assertIn("AC", resp_bad_sid["body"])
+
         # 3. Valid Twilio + Pushover + Telegram + Webhook save writes SecureStrings and never echoes secrets
         valid_esc_body = urllib.parse.urlencode(
             {
@@ -1293,7 +1372,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
                 "emergency_phone_number": "+14165550199",
                 "backup_emergency_phone_number": "+16045550188",
                 "twilio_from_number": "+19025550100",
-                "twilio_account_sid": "AC_TEST_SID_999",
+                "twilio_account_sid": "ACtestaccountsid000001",
                 "twilio_auth_token": "TWILIO_SECRET_TOKEN_XYZ",
                 "pushover_app_token": "PO_APP_SECRET",
                 "pushover_user_key": "PO_USER_SECRET",
@@ -1318,7 +1397,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertEqual(ssm_store["/openfallguard/escalation-config"]["Type"], "SecureString")
         self.assertEqual(ssm_store["/openfallguard/escalation-secrets"]["Type"], "SecureString")
         for secret_val in (
-            "AC_TEST_SID_999",
+            "ACtestaccountsid000001",
             "TWILIO_SECRET_TOKEN_XYZ",
             "PO_APP_SECRET",
             "PO_USER_SECRET",
@@ -1357,7 +1436,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         saved_cfg = json.loads(ssm_store["/openfallguard/escalation-config"]["Value"])
         saved_secrets = json.loads(ssm_store["/openfallguard/escalation-secrets"]["Value"])
         self.assertEqual(saved_cfg["escalation_wait_seconds"], 60)
-        self.assertEqual(saved_secrets["twilio_account_sid"], "AC_TEST_SID_999")
+        self.assertEqual(saved_secrets["twilio_account_sid"], "ACtestaccountsid000001")
         self.assertEqual(saved_secrets["twilio_auth_token"], "TWILIO_SECRET_TOKEN_XYZ")
         self.assertEqual(saved_secrets["telegram_bot_token"], "TG_BOT_SECRET_123")
 
@@ -1510,12 +1589,116 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         hb_res = heartbeat_app.send_weekly_digest(
             clients=(hb_ddb, hb_sns, s3, ssm),
             http_request=lambda url, body, ct: (hb_http_calls.append(url) or 200, "ok"),
+            http_get=lambda url, headers=None: (200, '{"ok": true}'),
             now=1700000000,
         )
         self.assertEqual(hb_res["template"], "warm_family")
         self.assertTrue(hb_res["telegram_sent"])
         self.assertTrue(hb_res["webhook_sent"])
         self.assertIn("Hello family", hb_res["message"])
+
+    def test_weekly_digest_probes_all_configured_services_for_trial_billing_and_keys(self):
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
+
+        ssm_values = {
+            "/openfallguard/ai-config": json.dumps(
+                {
+                    "primary": {
+                        "provider": "openai",
+                        "model_id": "deepseek-vision",
+                        "base_url": "https://api.deepseek.com/v1",
+                        "api_key_ssm_param": "/openfallguard/primary-ai-api-key",
+                    },
+                    "backup": {
+                        "provider": "openai",
+                        "model_id": "gpt-5-mini",
+                        "base_url": "https://custom-backup.example.com/v1",
+                        "api_key_ssm_param": "/openfallguard/backup-ai-api-key",
+                    },
+                }
+            ),
+            "/openfallguard/primary-ai-api-key": "sk-secret-deepseek-never-echo",
+            "/openfallguard/backup-ai-api-key": "sk-secret-backup-never-echo",
+            "/openfallguard/escalation-config": json.dumps(
+                {
+                    "voice_provider": "twilio",
+                    "weekly_digest_template": "concise",
+                }
+            ),
+            "/openfallguard/escalation-secrets": json.dumps(
+                {
+                    "twilio_account_sid": "ACtestaccountsid000001",
+                    "twilio_auth_token": "TWILIO_TOKEN_NEVER_ECHO",
+                    "pushover_app_token": "PO_APP_NEVER_ECHO",
+                    "pushover_user_key": "PO_USER_NEVER_ECHO",
+                    "telegram_bot_token": "TG_BOT_NEVER_ECHO",
+                }
+            ),
+        }
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: {
+            "Parameter": {"Value": ssm_values[Name]}
+        }
+
+        def fake_get(url, headers=None):
+            if url.endswith("/Accounts/ACtestaccountsid000001.json"):
+                return 200, json.dumps({"type": "Trial", "status": "active"})
+            if url.endswith("/Balance.json"):
+                return 200, json.dumps({"balance": "14.25", "currency": "USD"})
+            if url == "https://api.deepseek.com/v1/models":
+                return 200, '{"data": []}'
+            if url == "https://api.deepseek.com/user/balance":
+                return 200, json.dumps(
+                    {"is_available": False, "balance_infos": [{"currency": "CNY", "total_balance": "0.00"}]}
+                )
+            if url == "https://custom-backup.example.com/v1/models":
+                return 402, '{"error": "insufficient credit"}'
+            if "/getMe" in url:
+                return 200, '{"ok": true}'
+            return 404, "{}"
+
+        def fake_post(url, body, ct):
+            if "users/validate.json" in url:
+                return 200, json.dumps({"status": 1, "devices": ["iphone-1"]})
+            return 200, "{}"
+
+        ddb = MagicMock()
+        ddb.Table.return_value.scan.return_value = {"Items": []}
+        sns = MagicMock()
+        s3 = MagicMock()
+        s3.get_object.side_effect = Exception("use builtin")
+
+        res = heartbeat_app.send_weekly_digest(
+            clients=(ddb, sns, s3, ssm),
+            http_request=fake_post,
+            http_get=fake_get,
+            now=1700000000,
+        )
+        self.assertTrue(res["has_service_alert"])
+        msg = res["message"]
+        self.assertIn("[Service Health & Billing Check]", msg)
+        self.assertIn("TRIAL mode (balance: 14.25 USD)", msg)
+        self.assertIn("Account balance depleted (balance: 0.00 CNY)", msg)
+        self.assertIn("HTTP 402", msg)
+        self.assertIn("[OK] Pushover Emergency: Active (1 device(s) registered)", msg)
+        self.assertIn("[OK] Telegram Bot: Token valid.", msg)
+
+        # Subject must be prefixed with [ACTION NEEDED] when any service check fails/warns
+        published_subject = sns.publish.call_args.kwargs["Subject"]
+        self.assertTrue(published_subject.startswith("[ACTION NEEDED] "))
+
+        # Never leak any secret in the digest message
+        for secret in (
+            "sk-secret-deepseek-never-echo",
+            "sk-secret-backup-never-echo",
+            "TWILIO_TOKEN_NEVER_ECHO",
+            "PO_APP_NEVER_ECHO",
+            "PO_USER_NEVER_ECHO",
+            "TG_BOT_NEVER_ECHO",
+        ):
+            self.assertNotIn(secret, msg)
 
 
 if __name__ == "__main__":
