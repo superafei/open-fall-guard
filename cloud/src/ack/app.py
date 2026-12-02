@@ -14,6 +14,8 @@ logger.setLevel(logging.INFO)
 
 ACKABLE_STATUSES = {"PENDING", "ESCALATED_PRIMARY"}
 SAFE_DEVICE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
+DEFAULT_SSM_CACHE_TTL_SECONDS = 60
+_SSM_CACHE = {}
 FALSE_POSITIVE_HINT = (
     "(Once authorized, these confirmed false-positive images will be used to better improve your model "
     "by including them in future AI prompts.)"
@@ -29,7 +31,42 @@ DISCLAIMER_HTML = (
 def _get_clients():
     import boto3
 
-    return boto3.resource("dynamodb"), boto3.client("s3")
+    return boto3.resource("dynamodb"), boto3.client("s3"), boto3.client("ssm")
+
+
+def _unpack_clients(clients):
+    if clients is None:
+        return _get_clients()
+    if len(clients) == 2:
+        ddb, s3 = clients
+        return ddb, s3, None
+    return clients
+
+
+def _ssm_cache_ttl() -> float:
+    return max(0.0, float(os.environ.get("SSM_CACHE_TTL_SECONDS", str(DEFAULT_SSM_CACHE_TTL_SECONDS))))
+
+
+def _load_ssm_json(ssm_client, param_name: str, now: float = None) -> dict:
+    name = str(param_name or "").strip()
+    if not name or ssm_client is None:
+        return {}
+    ts = time.time() if now is None else float(now)
+    ttl = _ssm_cache_ttl()
+    cached = _SSM_CACHE.get(name)
+    if cached is not None and (ts - cached[1]) < ttl:
+        return cached[0]
+    try:
+        resp = ssm_client.get_parameter(Name=name, WithDecryption=True)
+        raw = str((resp.get("Parameter") or {}).get("Value", "")).strip()
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict):
+            _SSM_CACHE[name] = (parsed, ts)
+            return parsed
+    except Exception:
+        pass
+    _SSM_CACHE[name] = ({}, ts)
+    return {}
 
 
 def _default_http_request(url: str, body: bytes, content_type: str, timeout: float = 8.0) -> tuple:
@@ -81,10 +118,17 @@ def _archive_false_positive_snapshot(s3_client, bucket: str, item: dict, ts: int
         return ""
 
 
-def _notify_family_closure(http_request, room_name: str, resolution: str, saved_ref: bool) -> None:
-    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+def _notify_family_closure(http_request, room_name: str, resolution: str, saved_ref: bool, ssm_client=None) -> None:
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
+    esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""))
+
+    telegram_token = str(esc_secrets.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+    telegram_chat_id = (
+        str(esc_cfg.get("telegram_chat_id") or "").strip()
+        if "telegram_chat_id" in esc_cfg
+        else os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    )
+    webhook_url = str(esc_secrets.get("webhook_url") or os.environ.get("WEBHOOK_URL", "")).strip()
 
     if resolution == "FALSE_POSITIVE":
         ref_note = " Snapshot archived to your AI reference folder as authorized." if saved_ref else ""
@@ -149,7 +193,7 @@ def handle_ack_request(
     clients=None,
     http_request=None,
 ) -> dict:
-    dynamodb_resource, s3_client = clients or _get_clients()
+    dynamodb_resource, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("EVENTS_TABLE", "")
@@ -198,7 +242,7 @@ def handle_ack_request(
             )
             status = "ACKED"
             logger.info("Event acknowledged via POST event_id=%s resolution=%s", event_id, resolution)
-            _notify_family_closure(req_fn, raw_room_name, resolution, saved_ref=bool(saved_ref_key))
+            _notify_family_closure(req_fn, raw_room_name, resolution, saved_ref=bool(saved_ref_key), ssm_client=ssm_client)
 
         if resolution == "FALSE_POSITIVE":
             title_text = f"Marked as False Positive: {room_name}"

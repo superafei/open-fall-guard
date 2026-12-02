@@ -400,9 +400,9 @@ def _get_ssm_api_key(ssm_client, param_name: str, now: float = None) -> str:
     return value
 
 
-def _load_ssm_ai_config(ssm_client, config_param: str, now: float = None) -> dict:
-    """Read dynamic AI provider JSON config saved by /admin/ai from SSM Parameter Store (60s TTL cache)."""
-    name = str(config_param or "").strip()
+def _load_ssm_json(ssm_client, param_name: str, with_decryption: bool = True, now: float = None) -> dict:
+    """Read a JSON document from AWS SSM Parameter Store (60s TTL cache)."""
+    name = str(param_name or "").strip()
     if not name or ssm_client is None:
         return {}
     ts = time.time() if now is None else float(now)
@@ -411,15 +411,23 @@ def _load_ssm_ai_config(ssm_client, config_param: str, now: float = None) -> dic
     if cached is not None and (ts - cached[1]) < ttl:
         return cached[0]
     try:
-        resp = ssm_client.get_parameter(Name=name, WithDecryption=False)
+        resp = ssm_client.get_parameter(Name=name, WithDecryption=with_decryption)
         raw = str((resp.get("Parameter") or {}).get("Value", "")).strip()
         parsed = json.loads(raw) if raw else {}
-        if isinstance(parsed, dict) and ("primary" in parsed or "backup" in parsed):
+        if isinstance(parsed, dict):
             _SSM_CONFIG_CACHE[name] = (parsed, ts)
             return parsed
     except Exception:
         pass
     _SSM_CONFIG_CACHE[name] = ({}, ts)
+    return {}
+
+
+def _load_ssm_ai_config(ssm_client, config_param: str, now: float = None) -> dict:
+    """Read dynamic AI provider JSON config saved by /admin/ai from SSM Parameter Store (60s TTL cache)."""
+    parsed = _load_ssm_json(ssm_client, config_param, with_decryption=False, now=now)
+    if isinstance(parsed, dict) and ("primary" in parsed or "backup" in parsed):
+        return parsed
     return {}
 
 
@@ -825,18 +833,33 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
     s3_client, dynamodb_resource, bedrock_client, sns_client, sfn_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""), with_decryption=True)
+    esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""), with_decryption=True)
+
     devices_table = os.environ.get("DEVICES_TABLE", "")
     events_table_name = os.environ.get("EVENTS_TABLE", "")
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     min_confidence = float(os.environ.get("MIN_CONFIDENCE", "0.75"))
     sfn_arn = os.environ.get("ESCALATION_STATE_MACHINE_ARN", "")
-    wait_seconds = int(os.environ.get("ESCALATION_WAIT_SECONDS", "120"))
-    backup_wait_seconds = int(os.environ.get("BACKUP_ESCALATION_WAIT_SECONDS", "120"))
+    raw_wait = esc_cfg.get("escalation_wait_seconds") if "escalation_wait_seconds" in esc_cfg else os.environ.get("ESCALATION_WAIT_SECONDS", "120")
+    raw_backup_wait = esc_cfg.get("backup_escalation_wait_seconds") if "backup_escalation_wait_seconds" in esc_cfg else os.environ.get("BACKUP_ESCALATION_WAIT_SECONDS", "120")
+    try:
+        wait_seconds = max(1, int(raw_wait))
+    except (TypeError, ValueError):
+        wait_seconds = 120
+    try:
+        backup_wait_seconds = max(1, int(raw_backup_wait))
+    except (TypeError, ValueError):
+        backup_wait_seconds = 120
     ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
     max_ref_images = max(0, min(6, int(os.environ.get("MAX_REFERENCE_IMAGES", str(DEFAULT_MAX_REFERENCE_IMAGES)))))
-    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+    telegram_token = str(esc_secrets.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+    telegram_chat_id = (
+        str(esc_cfg.get("telegram_chat_id") or "").strip()
+        if "telegram_chat_id" in esc_cfg
+        else os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    )
+    webhook_url = str(esc_secrets.get("webhook_url") or os.environ.get("WEBHOOK_URL", "")).strip()
 
     primary_cfg, backup_cfg = _load_ai_provider_configs(ssm_client=ssm_client)
 

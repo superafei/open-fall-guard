@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import os
 import time
@@ -10,6 +11,8 @@ logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
 PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
+DEFAULT_SSM_CACHE_TTL_SECONDS = 60
+_SSM_CACHE = {}
 DISCLAIMER = (
     "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
 )
@@ -43,6 +46,7 @@ def _get_clients():
         boto3.client("pinpoint-sms-voice-v2"),
         boto3.client("sns"),
         boto3.client("s3"),
+        boto3.client("ssm"),
     )
 
 
@@ -51,8 +55,48 @@ def _unpack_clients(clients):
         return _get_clients()
     if len(clients) == 3:
         ddb, voice, sns = clients
-        return ddb, voice, sns, None
+        return ddb, voice, sns, None, None
+    if len(clients) == 4:
+        ddb, voice, sns, s3 = clients
+        return ddb, voice, sns, s3, None
     return clients
+
+
+def _ssm_cache_ttl() -> float:
+    return max(0.0, float(os.environ.get("SSM_CACHE_TTL_SECONDS", str(DEFAULT_SSM_CACHE_TTL_SECONDS))))
+
+
+def _load_ssm_json(ssm_client, param_name: str, now: float = None) -> dict:
+    name = str(param_name or "").strip()
+    if not name or ssm_client is None:
+        return {}
+    ts = time.time() if now is None else float(now)
+    ttl = _ssm_cache_ttl()
+    cached = _SSM_CACHE.get(name)
+    if cached is not None and (ts - cached[1]) < ttl:
+        return cached[0]
+    try:
+        resp = ssm_client.get_parameter(Name=name, WithDecryption=True)
+        raw = str((resp.get("Parameter") or {}).get("Value", "")).strip()
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict):
+            _SSM_CACHE[name] = (parsed, ts)
+            return parsed
+    except Exception:
+        pass
+    _SSM_CACHE[name] = ({}, ts)
+    return {}
+
+
+def _pick_cfg(cfg: dict, key: str, env_name: str, default: str = "") -> str:
+    if key in cfg:
+        return str(cfg.get(key) or "").strip()
+    return os.environ.get(env_name, default).strip()
+
+
+def _pick_secret(secrets_doc: dict, key: str, env_name: str) -> str:
+    val = str(secrets_doc.get(key) or "").strip()
+    return val if val else os.environ.get(env_name, "").strip()
 
 
 def _load_template(s3_client, bucket: str, rel_path: str, default_text: str) -> str:
@@ -162,30 +206,35 @@ def _send_pushover_emergency(
 def _voice_driver_ready(voice_provider: str, orig_phone: str, twilio_sid: str, twilio_token: str, twilio_from: str) -> bool:
     if voice_provider == "twilio":
         return bool(twilio_sid and twilio_token and twilio_from)
-    return bool(orig_phone)
+    if voice_provider == "aws":
+        return bool(orig_phone)
+    return False
 
 
 def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http_post=None) -> dict:
-    dynamodb_resource, voice_client, sns_client, s3_client = _unpack_clients(clients)
+    dynamodb_resource, voice_client, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     post_fn = http_post or _default_http_post
 
     normalized_stage = "backup" if str(stage).lower() == "backup" else "primary"
     is_backup = normalized_stage == "backup"
 
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
+    esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""))
+
     table_name = os.environ.get("EVENTS_TABLE", "")
     bucket = os.environ.get("EVENTS_BUCKET", "").strip()
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
-    voice_provider = os.environ.get("VOICE_PROVIDER", "aws").strip().lower() or "aws"
-    primary_phone = os.environ.get("EMERGENCY_PHONE_NUMBER", "").strip()
-    backup_phone = os.environ.get("BACKUP_EMERGENCY_PHONE_NUMBER", "").strip()
-    orig_phone = os.environ.get("VOICE_ORIGINATION_NUMBER", "").strip()
-    twilio_sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
-    twilio_token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
-    twilio_from = os.environ.get("TWILIO_FROM_NUMBER", "").strip()
-    pushover_app_token = os.environ.get("PUSHOVER_APP_TOKEN", "").strip()
-    pushover_user_key = os.environ.get("PUSHOVER_USER_KEY", "").strip()
-    pushover_backup_user_key = os.environ.get("PUSHOVER_BACKUP_USER_KEY", "").strip()
+    voice_provider = _pick_cfg(esc_cfg, "voice_provider", "VOICE_PROVIDER", "aws").lower() or "none"
+    primary_phone = _pick_cfg(esc_cfg, "emergency_phone_number", "EMERGENCY_PHONE_NUMBER")
+    backup_phone = _pick_cfg(esc_cfg, "backup_emergency_phone_number", "BACKUP_EMERGENCY_PHONE_NUMBER")
+    orig_phone = _pick_cfg(esc_cfg, "voice_origination_number", "VOICE_ORIGINATION_NUMBER")
+    twilio_sid = _pick_secret(esc_secrets, "twilio_account_sid", "TWILIO_ACCOUNT_SID")
+    twilio_token = _pick_secret(esc_secrets, "twilio_auth_token", "TWILIO_AUTH_TOKEN")
+    twilio_from = _pick_cfg(esc_cfg, "twilio_from_number", "TWILIO_FROM_NUMBER")
+    pushover_app_token = _pick_secret(esc_secrets, "pushover_app_token", "PUSHOVER_APP_TOKEN")
+    pushover_user_key = _pick_secret(esc_secrets, "pushover_user_key", "PUSHOVER_USER_KEY")
+    pushover_backup_user_key = _pick_secret(esc_secrets, "pushover_backup_user_key", "PUSHOVER_BACKUP_USER_KEY")
     pushover_retry = int(os.environ.get("PUSHOVER_RETRY_SECONDS", "60"))
     pushover_expire = int(os.environ.get("PUSHOVER_EXPIRE_SECONDS", "600"))
 

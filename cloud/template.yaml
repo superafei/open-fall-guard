@@ -73,7 +73,7 @@ Parameters:
     Type: String
     Default: ""
     NoEcho: true
-    Description: Optional password to enable the /admin/ai Web Settings UI (configure Primary/Backup Base URL, Model ID, and API keys into free SSM Parameter Store). Leave blank to disable the web UI.
+    Description: Password to enable the /admin/ai Settings Web UI (manages AI providers, phone call escalation, wait timers, and notification secrets in free AWS SSM Parameter Store). Leave blank to disable the web UI.
   PrimaryAiProvider:
     Type: String
     Default: openai
@@ -131,9 +131,10 @@ Parameters:
     Type: String
     Default: aws
     AllowedValues:
+      - none
       - aws
       - twilio
-    Description: Outbound voice call driver (aws = AWS End User Messaging Voice, twilio = Twilio Voice)
+    Description: Outbound voice call driver (none = disabled, aws = AWS End User Messaging Voice, twilio = Twilio Voice). Can be managed live via /admin/ai.
   EmergencyPhoneNumber:
     Type: String
     Default: ""
@@ -270,6 +271,8 @@ Resources:
           EVENTS_TABLE: !Ref EventsTable
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           PRESIGNED_URL_TTL_SECONDS: "900"
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
           TELEGRAM_CHAT_ID: !Ref TelegramChatId
           WEBHOOK_URL: !Ref WebhookUrl
@@ -283,6 +286,17 @@ Resources:
               Action:
                 - s3:PutObject
               Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/reference_images/false-positives/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
       Events:
         GetAckPage:
           Type: HttpApi
@@ -306,6 +320,8 @@ Resources:
         Variables:
           ADMIN_PASSWORD: !Ref AdminPassword
           AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
           PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
           PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
@@ -314,6 +330,15 @@ Resources:
           BACKUP_AI_MODEL_ID: !Ref BackupAiModelId
           BACKUP_AI_BASE_URL: !Ref BackupAiBaseUrl
           BACKUP_AI_API_KEY_SSM_PARAM: !Ref BackupAiApiKeyParam
+          ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
+          BACKUP_ESCALATION_WAIT_SECONDS: !Ref BackupEscalationWaitSeconds
+          VOICE_PROVIDER: !Ref VoiceProvider
+          EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
+          BACKUP_EMERGENCY_PHONE_NUMBER: !Ref BackupEmergencyPhoneNumber
+          VOICE_ORIGINATION_NUMBER: !Ref VoiceOriginationNumber
+          TWILIO_FROM_NUMBER: !Ref TwilioFromNumber
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEEKLY_DIGEST_TEMPLATE: !Ref WeeklyDigestTemplate
       Policies:
         - Statement:
             - Effect: Allow
@@ -366,6 +391,8 @@ Resources:
           DEVICES_TABLE: !Ref DevicesTable
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
           HEARTBEAT_TIMEOUT_MINUTES: !Ref HeartbeatTimeoutMinutes
           WEEKLY_DIGEST_TEMPLATE: !Ref WeeklyDigestTemplate
@@ -382,6 +409,17 @@ Resources:
               Action:
                 - s3:GetObject
               Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
       Events:
         PostHeartbeat:
           Type: HttpApi
@@ -414,6 +452,8 @@ Resources:
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           VOICE_PROVIDER: !Ref VoiceProvider
           EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
           BACKUP_EMERGENCY_PHONE_NUMBER: !Ref BackupEmergencyPhoneNumber
@@ -438,6 +478,17 @@ Resources:
               Action:
                 - s3:GetObject
               Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
 
   EscalationStateMachine:
     Type: AWS::Serverless::StateMachine
@@ -494,6 +545,8 @@ Resources:
           EVENTS_TABLE: !Ref EventsTable
           ALERT_TOPIC_ARN: !Ref AlertTopic
           AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
           PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
           PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
@@ -581,7 +634,7 @@ Outputs:
     Description: Base URL for human confirmation page (GET view / POST ack)
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
   AdminAiConfigUrl:
-    Description: Protected Web UI to manage Primary & Backup AI Base URL, Model ID, and SSM API keys (requires AdminPassword)
+    Description: Protected Web UI to manage AI providers, phone call escalation, wait timers, and notification secrets in AWS SSM Parameter Store (requires AdminPassword)
     Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
   HeartbeatApiBaseUrl:
     Description: Base URL for home box heartbeat pings (POST /heartbeat/{device_id})

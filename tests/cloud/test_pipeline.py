@@ -28,6 +28,9 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self._env_backup = os.environ.copy()
         verify_app._SSM_KEY_CACHE.clear()
         verify_app._SSM_CONFIG_CACHE.clear()
+        escalate_app._SSM_CACHE.clear()
+        ack_app._SSM_CACHE.clear()
+        heartbeat_app._SSM_CACHE.clear()
         os.environ["DEVICES_TABLE"] = "TestDevices"
         os.environ["EVENTS_TABLE"] = "TestEvents"
         os.environ["EVENTS_BUCKET"] = "my-bucket"
@@ -38,6 +41,8 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         os.environ["ACK_API_BASE_URL"] = "https://example.execute-api.ca-central-1.amazonaws.com/prod"
         os.environ["ADMIN_PASSWORD"] = "test-admin-pass"
         os.environ["AI_CONFIG_SSM_PARAM"] = ""
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = ""
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = ""
         os.environ["PRIMARY_AI_PROVIDER"] = "bedrock"
         os.environ["PRIMARY_AI_MODEL_ID"] = "amazon.nova-lite-v1:0"
         os.environ["PRIMARY_AI_BASE_URL"] = "https://api.openai.com/v1"
@@ -1196,6 +1201,321 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
 
         with self.assertRaises(json.JSONDecodeError):
             verify_app._parse_json_response('{"is_fall": true, "reason": "truncated mid-sentence')
+
+    def test_config_ui_saves_escalation_and_notification_settings_to_ssm(self):
+        import urllib.parse
+
+        os.environ["ADMIN_PASSWORD"] = "family-secret-pass"
+        os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+
+        resp_login = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=family-secret-pass",
+            },
+            now=1000,
+        )
+        cookie_pair = resp_login["cookies"][0].split(";", 1)[0]
+
+        ssm_store = {}
+        ssm = MagicMock()
+
+        def fake_get(Name, WithDecryption=False):
+            if Name not in ssm_store:
+                raise KeyError(Name)
+            return {"Parameter": {"Value": ssm_store[Name]["Value"]}}
+
+        def fake_put(Name, Value, Type="String", Overwrite=True):
+            ssm_store[Name] = {"Value": Value, "Type": Type}
+
+        ssm.get_parameter.side_effect = fake_get
+        ssm.put_parameter.side_effect = fake_put
+
+        # 1. Bad phone format rejected
+        bad_phone_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "120",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "twilio",
+                "emergency_phone_number": "902-555-1234",
+                "twilio_from_number": "+19025550100",
+                "twilio_account_sid": "AC123",
+                "twilio_auth_token": "tok-secret",
+            }
+        )
+        resp_bad = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": bad_phone_body,
+            },
+            ssm_client=ssm,
+            now=1010,
+        )
+        self.assertEqual(resp_bad["statusCode"], 400)
+        self.assertIn("E.164", resp_bad["body"])
+        self.assertEqual(ssm_store, {})
+
+        # 2. Out-of-range wait timer rejected
+        bad_wait_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "5",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "none",
+            }
+        )
+        resp_bad_wait = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": bad_wait_body,
+            },
+            ssm_client=ssm,
+            now=1015,
+        )
+        self.assertEqual(resp_bad_wait["statusCode"], 400)
+        self.assertIn("between 10 and 3600", resp_bad_wait["body"])
+
+        # 3. Valid Twilio + Pushover + Telegram + Webhook save writes SecureStrings and never echoes secrets
+        valid_esc_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "45",
+                "backup_escalation_wait_seconds": "90",
+                "voice_provider": "twilio",
+                "emergency_phone_number": "+14165550199",
+                "backup_emergency_phone_number": "+16045550188",
+                "twilio_from_number": "+19025550100",
+                "twilio_account_sid": "AC_TEST_SID_999",
+                "twilio_auth_token": "TWILIO_SECRET_TOKEN_XYZ",
+                "pushover_app_token": "PO_APP_SECRET",
+                "pushover_user_key": "PO_USER_SECRET",
+                "pushover_backup_user_key": "PO_BACKUP_SECRET",
+                "telegram_bot_token": "TG_BOT_SECRET_123",
+                "telegram_chat_id": "-100999888",
+                "webhook_url": "https://hooks.example.com/secret-hook",
+                "weekly_digest_template": "warm_family",
+            }
+        )
+        resp_ok = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": valid_esc_body,
+            },
+            ssm_client=ssm,
+            now=1020,
+        )
+        self.assertEqual(resp_ok["statusCode"], 200)
+        self.assertEqual(ssm_store["/openfallguard/escalation-config"]["Type"], "SecureString")
+        self.assertEqual(ssm_store["/openfallguard/escalation-secrets"]["Type"], "SecureString")
+        for secret_val in (
+            "AC_TEST_SID_999",
+            "TWILIO_SECRET_TOKEN_XYZ",
+            "PO_APP_SECRET",
+            "PO_USER_SECRET",
+            "TG_BOT_SECRET_123",
+            "https://hooks.example.com/secret-hook",
+        ):
+            self.assertNotIn(secret_val, resp_ok["body"])
+
+        # 4. Saving again with blank secret inputs preserves existing secrets in SSM
+        update_timer_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "60",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "twilio",
+                "emergency_phone_number": "+14165550199",
+                "backup_emergency_phone_number": "+16045550188",
+                "twilio_from_number": "+19025550100",
+                "twilio_account_sid": "",
+                "twilio_auth_token": "",
+                "telegram_chat_id": "-100999888",
+                "weekly_digest_template": "warm_family",
+            }
+        )
+        resp_ok2 = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": update_timer_body,
+            },
+            ssm_client=ssm,
+            now=1030,
+        )
+        self.assertEqual(resp_ok2["statusCode"], 200)
+        saved_cfg = json.loads(ssm_store["/openfallguard/escalation-config"]["Value"])
+        saved_secrets = json.loads(ssm_store["/openfallguard/escalation-secrets"]["Value"])
+        self.assertEqual(saved_cfg["escalation_wait_seconds"], 60)
+        self.assertEqual(saved_secrets["twilio_account_sid"], "AC_TEST_SID_999")
+        self.assertEqual(saved_secrets["twilio_auth_token"], "TWILIO_SECRET_TOKEN_XYZ")
+        self.assertEqual(saved_secrets["telegram_bot_token"], "TG_BOT_SECRET_123")
+
+    def test_lambdas_dynamically_load_escalation_and_notifications_from_ssm(self):
+        # Clear env vars so values MUST come from SSM Parameter Store
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["ESCALATION_WAIT_SECONDS"] = "120"
+        os.environ["BACKUP_ESCALATION_WAIT_SECONDS"] = "120"
+        os.environ["VOICE_PROVIDER"] = "none"
+        os.environ["EMERGENCY_PHONE_NUMBER"] = ""
+        os.environ["BACKUP_EMERGENCY_PHONE_NUMBER"] = ""
+        os.environ["VOICE_ORIGINATION_NUMBER"] = ""
+        os.environ["TWILIO_ACCOUNT_SID"] = ""
+        os.environ["TWILIO_AUTH_TOKEN"] = ""
+        os.environ["TWILIO_FROM_NUMBER"] = ""
+        os.environ["PUSHOVER_APP_TOKEN"] = ""
+        os.environ["PUSHOVER_USER_KEY"] = ""
+        os.environ["TELEGRAM_BOT_TOKEN"] = ""
+        os.environ["TELEGRAM_CHAT_ID"] = ""
+        os.environ["WEBHOOK_URL"] = ""
+        os.environ["WEEKLY_DIGEST_TEMPLATE"] = "concise"
+
+        ssm_values = {
+            "/openfallguard/escalation-config": json.dumps(
+                {
+                    "escalation_wait_seconds": 45,
+                    "backup_escalation_wait_seconds": 90,
+                    "voice_provider": "twilio",
+                    "emergency_phone_number": "+14165550199",
+                    "backup_emergency_phone_number": "+16045550188",
+                    "twilio_from_number": "+19025550100",
+                    "telegram_chat_id": "-100555",
+                    "weekly_digest_template": "warm_family",
+                }
+            ),
+            "/openfallguard/escalation-secrets": json.dumps(
+                {
+                    "twilio_account_sid": "AC_SSM_SID",
+                    "twilio_auth_token": "SSM_TWILIO_TOKEN",
+                    "pushover_app_token": "SSM_PO_APP",
+                    "pushover_user_key": "SSM_PO_USER",
+                    "telegram_bot_token": "SSM_TG_BOT",
+                    "webhook_url": "https://hooks.example.com/ssm-hook",
+                }
+            ),
+        }
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: {
+            "Parameter": {"Value": ssm_values[Name]}
+        }
+
+        # 1. VerifyFunction loads wait_seconds=45, backup_wait_seconds=90, Telegram & Webhook from SSM
+        s3 = MagicMock()
+        s3.get_object.return_value = {"Body": io.BytesIO(b"jpeg")}
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {"Item": {"device_id": "lr-1", "room_name": "Living Room"}}
+        bedrock = MagicMock()
+        bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps({"is_fall": True, "confidence": 0.93, "reason": "On floor"})}]}}
+        }
+        sns = MagicMock()
+        sfn = MagicMock()
+        verify_http_calls = []
+
+        def fake_req(url, body, content_type, headers=None):
+            verify_http_calls.append(url)
+            return 200, '{"ok":true}'
+
+        v_res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_req,
+        )
+        self.assertTrue(v_res["telegram_sent"])
+        self.assertTrue(v_res["webhook_sent"])
+        sfn_payload = json.loads(sfn.start_execution.call_args.kwargs["input"])
+        self.assertEqual(sfn_payload["wait_seconds"], 45)
+        self.assertEqual(sfn_payload["backup_wait_seconds"], 90)
+        self.assertTrue(any("api.telegram.org/botSSM_TG_BOT" in u for u in verify_http_calls))
+        self.assertIn("https://hooks.example.com/ssm-hook", verify_http_calls)
+
+        # 2. EscalateFunction loads Twilio + Pushover from SSM and triggers both
+        esc_ddb = MagicMock()
+        esc_ddb.Table.return_value.get_item.return_value = {
+            "Item": {"event_id": "evt-ssm-1", "status": "PENDING", "room_name": "Living Room", "reason": "On floor", "ack_token": "tok"}
+        }
+        voice = MagicMock()
+        esc_sns = MagicMock()
+        esc_posts = []
+
+        def fake_post(url, form_data, headers=None):
+            esc_posts.append((url, form_data))
+            return 200, "{}"
+
+        e_res = escalate_app.check_and_escalate(
+            "evt-ssm-1",
+            stage="primary",
+            clients=(esc_ddb, voice, esc_sns, s3, ssm),
+            http_post=fake_post,
+        )
+        self.assertEqual(e_res["action"], "voice_and_pushover_triggered")
+        self.assertTrue(e_res["should_continue_to_backup"])
+        self.assertTrue(any("AC_SSM_SID/Calls.json" in u and d.get("To") == "+14165550199" for u, d in esc_posts))
+        self.assertTrue(any("api.pushover.net" in u and d.get("user") == "SSM_PO_USER" for u, d in esc_posts))
+
+        # 2b. When SSM sets voice_provider="none", voice call is disabled even if env vars had numbers
+        escalate_app._SSM_CACHE.clear()
+        os.environ["VOICE_PROVIDER"] = "aws"
+        os.environ["EMERGENCY_PHONE_NUMBER"] = "+19025550199"
+        os.environ["VOICE_ORIGINATION_NUMBER"] = "+19025550100"
+        ssm_values["/openfallguard/escalation-config"] = json.dumps(
+            {"voice_provider": "none", "emergency_phone_number": "", "telegram_chat_id": "-100555", "weekly_digest_template": "warm_family"}
+        )
+        ssm_values["/openfallguard/escalation-secrets"] = json.dumps({"telegram_bot_token": "SSM_TG_BOT", "webhook_url": "https://hooks.example.com/ssm-hook"})
+        e_res_none = escalate_app.check_and_escalate(
+            "evt-ssm-1",
+            stage="primary",
+            clients=(esc_ddb, voice, esc_sns, s3, ssm),
+            http_post=fake_post,
+        )
+        self.assertEqual(e_res_none["action"], "escalated_via_sns_fallback")
+        voice.send_voice_message.assert_not_called()
+
+        # 3. AckFunction loads Telegram & Webhook closure channels from SSM
+        ack_ddb = MagicMock()
+        ack_ddb.Table.return_value.get_item.return_value = {
+            "Item": {"event_id": "evt-ssm-1", "status": "PENDING", "room_name": "Living Room", "reason": "On floor", "ack_token": "tok"}
+        }
+        ack_http_calls = []
+        ack_resp = ack_app.handle_ack_request(
+            "POST",
+            "evt-ssm-1",
+            "tok",
+            action="confirm",
+            clients=(ack_ddb, s3, ssm),
+            http_request=lambda url, body, ct: (ack_http_calls.append(url) or 200, "ok"),
+        )
+        self.assertEqual(ack_resp["statusCode"], 200)
+        self.assertTrue(any("api.telegram.org/botSSM_TG_BOT/sendMessage" in u for u in ack_http_calls))
+        self.assertIn("https://hooks.example.com/ssm-hook", ack_http_calls)
+
+        # 4. HeartbeatFunction loads weekly_digest_template="warm_family" & Telegram/Webhook from SSM
+        hb_ddb = MagicMock()
+        hb_ddb.Table.return_value.scan.return_value = {"Items": []}
+        hb_sns = MagicMock()
+        hb_http_calls = []
+        hb_res = heartbeat_app.send_weekly_digest(
+            clients=(hb_ddb, hb_sns, s3, ssm),
+            http_request=lambda url, body, ct: (hb_http_calls.append(url) or 200, "ok"),
+            now=1700000000,
+        )
+        self.assertEqual(hb_res["template"], "warm_family")
+        self.assertTrue(hb_res["telegram_sent"])
+        self.assertTrue(hb_res["webhook_sent"])
+        self.assertIn("Hello family", hb_res["message"])
 
 
 if __name__ == "__main__":

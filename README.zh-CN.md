@@ -70,7 +70,7 @@ OpenFallGuard 用**两道筛选**：
 
 - 平时几乎免费：大多数月份落在 AWS 免费额度内，或只有几分钱。
 - 每次摄像头触发提醒（3 张连续照片 + 参考图）：AI 判断只花不到一分钱。
-- **AI API Key 加密存储（AWS SSM Parameter Store 标准层 `SecureString`）**：**0 美元/月**（默认 AWS 托管 KMS 加密，免 Secrets Manager 月租）。
+- **AI 与电话升级参数/密钥加密存储（AWS SSM Parameter Store 标准层 `SecureString`）**：**0 美元/月**（默认 AWS 托管 KMS 加密，免 Secrets Manager 月租）。
 - **Telegram / Webhook / 每周健康简报**：0 美元/月。
 - **离线心跳监测**：每 15 分钟检查一次，在 AWS 免费额度内约 0–0.01 美元/月。
 - **备用联系人升级**：只在无人确认的真实跌倒时多出 3 次状态转换，基本免费。
@@ -92,7 +92,7 @@ cp samconfig.toml.example samconfig.toml
 
 编辑 `cloud/samconfig.toml`，填入：
 - `AlertEmail`：接收告警与周报的邮箱
-- `AdminPassword`：用于登录内置 `/admin/ai` 配置页面的管理员密码
+- `AdminPassword`：用于登录内置 `/admin/ai` 设置页面的管理员密码
 
 然后一键部署：
 
@@ -103,17 +103,24 @@ sam build && sam deploy
 > 记得点开 AWS 发到你邮箱的确认链接，邮件提醒才会生效。
 
 部署完成后从 **Outputs（输出）** 记下：
-- `AdminAiConfigUrl`：AI 模型与密钥网页配置地址
+- `AdminAiConfigUrl`：AI 模型、电话升级、等待时长与通知密钥的网页设置地址
 - `EventsBucketName`
 - `HomeDevicePutOnlyPolicyArn`
 - `HeartbeatApiBaseUrl`（仅在设置了 `HeartbeatApiKey` 时需要）
 
-### 第 2 步：打开网页配置主模型与可选备用模型（0 美元/月 SSM 存储）
+### 第 2 步：在网页里配置 AI、自动电话升级与通知渠道（0 美元/月 SSM 存储）
 
-在浏览器打开 **`AdminAiConfigUrl`**，用 `AdminPassword` 登录一次，自行填写 **主模型（Primary）** 和 **备用模型（Backup，可选，不需要可保持 Disabled）**：
-- **OpenAI 兼容模式（`openai`）**：自行填写你的 **Base URL**（系统会以 OpenAI 兼容格式调用 `<Base URL>/chat/completions` 并传入图像）、**Model ID** 与 **API Secret Key**（页面不内置任何默认 URL 或模型建议，完全由你掌控）。
-- **Amazon Bedrock 模式（`bedrock`）**：填写 Bedrock **Model ID** 即可（走 IAM Role，无需 API Key）。
-- 点击保存后，密钥直接以 **AWS SSM Parameter Store 标准层 `SecureString`（0 美元/月）** 加密保存且永不回显；以后随时换 Key 或换模型，**60 秒内自动热生效，无需重新 `sam deploy`**。
+在浏览器打开 **`AdminAiConfigUrl`**，用 `AdminPassword` 登录一次即可在一个页面内管理全部核心参数。所有配置与密钥都保存在 **AWS SSM Parameter Store 标准层 `SecureString`（0 美元/月）** 中，**60 秒内自动热生效，无需重新 `sam deploy`**：
+
+1. **AI Provider Settings（主/备模型）**：
+   - **OpenAI 兼容模式（`openai`）**：自行填写 **Base URL**（调用 `<Base URL>/chat/completions` 并传入图像）、**Model ID** 与 **API Secret Key**（页面不内置任何默认 URL 或模型建议）。
+   - **Amazon Bedrock 模式（`bedrock`）**：填写 Bedrock **Model ID** 即可（走 IAM Role，无需 API Key）。
+   - **备用模型（Backup）** 可选，默认关闭（`Disabled`）。
+2. **Escalation & Notification Settings（电话升级与通知，无需把手机号或 Token 写死在 `samconfig.toml`）**：
+   - **等待时长**：主升级等待秒数（`10–3600` 秒，默认 `120` 秒）与备用联系人等待秒数。
+   - **自动电话外呼**：支持关闭（`Disabled`）、**Twilio Voice**（加拿大/北美最方便——只需填写国际格式手机号如 `+14165550199`、Twilio 号码、Account SID 和 Auth Token）或 **AWS End User Messaging Voice**。
+   - **可选 Pushover 紧急推送**（穿透静音/勿扰模式）、**Telegram 家庭群**、**通用 Webhook** 以及 **每周健康简报模板**。
+   - 手机号和所有 Token 均以 KMS 加密保存在 SSM 中，页面永不回显密钥，密码框留空会自动保留已保存的值。
 
 <details>
 <summary>全部云端参数一览（主/备 AI 模型、电话升级、Pushover、Twilio、Webhook、心跳）</summary>
@@ -129,7 +136,7 @@ sam build && sam deploy
 | AI 校验 | `BackupAiProvider`、`BackupAiModelId`、`BackupAiBaseUrl`、`BackupAiApiKeyParam` | **可选**备用 AI（`none` / `openai` / `bedrock`，通过 `/admin/ai` 或参数配置），主模型出现 502 或任意异常时自动切换。 |
 | AI 校验 | `MinConfidence` | 触发告警的最低置信度（默认 `0.75`）。 |
 | 升级外呼 | `EscalationWaitSeconds`、`BackupEscalationWaitSeconds` | 主/备等待秒数（默认各 `120` 秒）。 |
-| 升级外呼 | `VoiceProvider` | `aws`（默认）或 `twilio`。 |
+| 升级外呼 | `VoiceProvider` | `none`、`aws` 或 `twilio`（推荐直接在 `/admin/ai` 网页中实时管理）。 |
 | 升级外呼 | `EmergencyPhoneNumber`、`BackupEmergencyPhoneNumber` | 国际格式主/备电话，例如 `+19025551234`。 |
 | 升级外呼 | `VoiceOriginationNumber` | AWS 语音呼出号码（`aws` 模式）。 |
 | 升级外呼 | `TwilioAccountSid`、`TwilioAuthToken`、`TwilioFromNumber` | Twilio 凭证与呼出号码（`twilio` 模式）。 |

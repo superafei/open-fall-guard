@@ -12,6 +12,8 @@ logger.setLevel(logging.INFO)
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+DEFAULT_SSM_CACHE_TTL_SECONDS = 60
+_SSM_CACHE = {}
 
 DISCLAIMER = (
     "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
@@ -76,7 +78,7 @@ class _SafeFormatDict(dict):
 def _get_clients():
     import boto3
 
-    return boto3.resource("dynamodb"), boto3.client("sns"), boto3.client("s3")
+    return boto3.resource("dynamodb"), boto3.client("sns"), boto3.client("s3"), boto3.client("ssm")
 
 
 def _unpack_clients(clients):
@@ -84,8 +86,37 @@ def _unpack_clients(clients):
         return _get_clients()
     if len(clients) == 2:
         ddb, sns = clients
-        return ddb, sns, None
+        return ddb, sns, None, None
+    if len(clients) == 3:
+        ddb, sns, s3 = clients
+        return ddb, sns, s3, None
     return clients
+
+
+def _ssm_cache_ttl() -> float:
+    return max(0.0, float(os.environ.get("SSM_CACHE_TTL_SECONDS", str(DEFAULT_SSM_CACHE_TTL_SECONDS))))
+
+
+def _load_ssm_json(ssm_client, param_name: str, now: float = None) -> dict:
+    name = str(param_name or "").strip()
+    if not name or ssm_client is None:
+        return {}
+    ts = time.time() if now is None else float(now)
+    ttl = _ssm_cache_ttl()
+    cached = _SSM_CACHE.get(name)
+    if cached is not None and (ts - cached[1]) < ttl:
+        return cached[0]
+    try:
+        resp = ssm_client.get_parameter(Name=name, WithDecryption=True)
+        raw = str((resp.get("Parameter") or {}).get("Value", "")).strip()
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict):
+            _SSM_CACHE[name] = (parsed, ts)
+            return parsed
+    except Exception:
+        pass
+    _SSM_CACHE[name] = ({}, ts)
+    return {}
 
 
 def _default_http_request(url: str, body: bytes, content_type: str, timeout: float = 8.0) -> tuple:
@@ -113,10 +144,17 @@ def _load_template(s3_client, bucket: str, rel_path: str, default_text: str) -> 
     return default_text.strip()
 
 
-def _notify_chat_channels(http_request, event_type: str, title: str, message: str) -> dict:
-    telegram_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    telegram_chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    webhook_url = os.environ.get("WEBHOOK_URL", "").strip()
+def _notify_chat_channels(http_request, event_type: str, title: str, message: str, ssm_client=None) -> dict:
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
+    esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""))
+
+    telegram_token = str(esc_secrets.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+    telegram_chat_id = (
+        str(esc_cfg.get("telegram_chat_id") or "").strip()
+        if "telegram_chat_id" in esc_cfg
+        else os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    )
+    webhook_url = str(esc_secrets.get("webhook_url") or os.environ.get("WEBHOOK_URL", "")).strip()
 
     telegram_sent = False
     webhook_sent = False
@@ -195,7 +233,7 @@ def handle_heartbeat_ping(
     http_request=None,
     now: int = None,
 ) -> dict:
-    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("DEVICES_TABLE", "")
@@ -233,7 +271,7 @@ def handle_heartbeat_ping(
         subject = f"Home Box Back Online: {room_name}"
         if alert_topic_arn:
             sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
-        _notify_chat_channels(req_fn, "home_box_recovery", subject, message)
+        _notify_chat_channels(req_fn, "home_box_recovery", subject, message, ssm_client=ssm_client)
 
     return _json_response(
         200,
@@ -247,7 +285,7 @@ def handle_heartbeat_ping(
 
 
 def check_offline_devices(clients=None, http_request=None, now: int = None) -> dict:
-    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
     table_name = os.environ.get("DEVICES_TABLE", "")
@@ -296,7 +334,7 @@ def check_offline_devices(clients=None, http_request=None, now: int = None) -> d
             subject = f"Home Box Offline: {room_name}"
             if alert_topic_arn:
                 sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
-            _notify_chat_channels(req_fn, "home_box_offline", subject, message)
+            _notify_chat_channels(req_fn, "home_box_offline", subject, message, ssm_client=ssm_client)
             table.update_item(
                 Key={"device_id": device_id},
                 UpdateExpression=(
@@ -316,14 +354,17 @@ def send_weekly_digest(
     http_request=None,
     now: int = None,
 ) -> dict:
-    dynamodb_resource, sns_client, s3_client = _unpack_clients(clients)
+    dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
-    selected = (
-        template_name
-        if template_name is not None
-        else os.environ.get("WEEKLY_DIGEST_TEMPLATE", "concise")
-    ).strip()
+    if template_name is not None:
+        selected = str(template_name).strip()
+    else:
+        esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
+        if "weekly_digest_template" in esc_cfg:
+            selected = str(esc_cfg.get("weekly_digest_template") or "").strip()
+        else:
+            selected = os.environ.get("WEEKLY_DIGEST_TEMPLATE", "concise").strip()
 
     if not selected or selected.lower() in {"off", "none", "disabled"}:
         logger.info("Weekly digest disabled")
@@ -411,7 +452,7 @@ def send_weekly_digest(
     subject = f"OpenFallGuard Weekly Health Digest ({period_label})"
     if alert_topic_arn:
         sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
-    chat_result = _notify_chat_channels(req_fn, "weekly_digest", subject, message)
+    chat_result = _notify_chat_channels(req_fn, "weekly_digest", subject, message, ssm_client=ssm_client)
 
     # Reset weekly counters cleanly for the next 7-day window
     for item in items:

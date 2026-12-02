@@ -27,7 +27,7 @@ Open-source, self-hosted, privacy-first **home senior fall-detection & escalatin
 - **Stage 2 — Cloud Verification & Instant Alerts (`cloud/src/verify/app.py`)**:
   - Triggered by S3 `ObjectCreated` on `events/*.jpg` (S3 bucket has 24-hour Lifecycle Expiration on `events/`).
   - **Equal-peer AI Provider Layer + Optional Backup Failover**: supports `openai` (any standard OpenAI Chat Completions multimodal endpoint) and `bedrock` (Amazon Bedrock Converse — safely skipping `reasoningContent` blocks) as symmetric peers via `/admin/ai` Web UI (stored in SSM `/openfallguard/ai-config`) or `PrimaryAi*`/`BackupAi*` parameters (`BackupAiProvider` defaults to `none` and is optional). Neither hardcoded model lists nor default URLs are shown in the UI — users enter their own Base URL, Model ID, and API Secret Key. When Backup is configured, HTTP 502, Bedrock `ValidationException`/allowlisting, timeout, malformed JSON, or any other exception from primary automatically fails over to backup reusing already-loaded S3 bytes.
-  - **Lowest-cost secure key storage & live updates (`cloud/src/config/app.py`)**: `ConfigFunction` serves a password-protected `/admin/ai` page (HMAC-signed `HttpOnly; Secure` session cookie, fail-closed when `AdminPassword` is blank) that saves non-secret provider/Base URL/Model JSON to `/openfallguard/ai-config` and writes API keys directly to **AWS SSM Parameter Store Standard Tier `SecureString`** (`$0.00/month`, KMS-encrypted, never echoed back). `VerifyFunction` caches SSM config/keys with a 60s TTL so key or model changes take effect live without redeploying.
+  - **Lowest-cost secure key & runtime config storage (`cloud/src/config/app.py`)**: `ConfigFunction` serves a password-protected `/admin/ai` page (HMAC-signed `HttpOnly; Secure` session cookie, fail-closed when `AdminPassword` is blank) with two sections: (1) AI Provider Settings (`/openfallguard/ai-config` + `SecureString` API keys), and (2) Escalation & Notification Settings (`/openfallguard/escalation-config` + `/openfallguard/escalation-secrets`, both **AWS SSM Parameter Store Standard Tier `SecureString`**, `$0.00/month`, KMS-encrypted, secrets never echoed back). All operational Lambdas (`VerifyFunction`, `AckFunction`, `EscalateFunction`, `HeartbeatFunction`) dynamically read SSM config/secrets with a 60s TTL cache and env var fallback so AI models, wait timers, E.164 phone numbers, Twilio/AWS Voice, Pushover, Telegram, Webhook, and Weekly Digest templates take effect live without redeploying.
   - Automatically discovers up to `MAX_REFERENCE_IMAGES` (default `4`) reference photos from S3 `artifacts/reference_images/` (prioritizing `false-positives/{device_id}/`, then `{device_id}/`, then `shared/`, plus legacy `DevicesTable.reference_image_keys`) and includes them in every AI verification call with explicit labels distinguishing normal baselines vs. user-confirmed false positives.
   - Loads system prompt from S3 `artifacts/templates/prompts/verify_system.txt` and alert message templates from S3 `artifacts/templates/alerts/fall_alert.txt` (falling back to built-in defaults).
   - Atomically increments weekly counters (`weekly_screened`, `weekly_false_positives`, `weekly_confirmed_falls`) on `DevicesTable`.
@@ -81,7 +81,7 @@ open-fall-guard/
 │   └── src/
 │       ├── verify/app.py           # VerifyFunction: S3 trigger → refs + burst AI (primary/backup) → Telegram/Webhook/SNS
 │       ├── ack/app.py              # AckFunction: GET multi-frame page / POST Confirm or False Positive
-│       ├── config/app.py           # ConfigFunction: Protected /admin/ai Web UI saving Base URL, Model ID & SSM SecureString keys
+│       ├── config/app.py           # ConfigFunction: Protected /admin/ai Web UI saving AI, phone/escalation & notification config to SSM SecureString
 │       ├── escalate/app.py         # EscalateFunction: primary & backup calls (AWS/Twilio) / Pushover / SNS
 │       └── heartbeat/app.py        # HeartbeatFunction: POST ping, 15-min offline check, weekly health digest
 ├── tests/
@@ -123,9 +123,11 @@ Implemented milestones:
 - [x] **Two-option confirmation page** (`Confirm` / `False Positive` with explicit consent archiving snapshots into `artifacts/reference_images/false-positives/`).
 - [x] **User-managed `artifacts/` directory** (alert/digest templates + AI reference images auto-loaded on every AI verification call) & streamlined `samconfig.toml.example` / `.env.example`.
 - [x] **Equal-peer AI Provider Layer (`openai` standard API + `bedrock`) with optional backup failover**, protected `/admin/ai` Web UI (no hardcoded model/URL defaults), & **$0/month AWS SSM Parameter Store `SecureString`** key storage.
+- [x] **Dynamic SSM-backed Escalation & Notification Settings** in `/admin/ai` (wait timers, E.164 phone numbers, Twilio/AWS Voice, Pushover, Telegram, Webhook, Weekly Digest template) loaded live by all operational Lambdas with 60s TTL cache.
 
 Potential future enhancements (To-Do):
 1. Evaluate **Amazon Nova 2 Lite** (`global.amazon.nova-2-lite-v1:0`) accuracy/latency in real home environment (`verify/app.py` already safely skips `reasoningContent` blocks; optionally expose `BedrockReasoningEffort` if needed).
 2. Evaluate **S3-only state vs. DynamoDB** trade-offs (whether `DevicesTable`/`EventsTable` can be simplified further).
 3. Local **ROI ignore zones** (mask out bed/sofa polygons) and optional **YOLO-Pose** pre-filter.
 4. **Multi-camera support** inside one Docker container (`CAMERAS` config list) + `--self-test` startup check.
+5. Plain-language step-by-step setup guide for signing up & configuring **Twilio Voice** (Canadian/North American caller numbers, trial vs. paid upgrade, Account SID/Auth Token), **Pushover Emergency**, and **AWS End User Messaging Voice** (plus Telegram Bot / Webhook) for non-expert families.

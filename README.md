@@ -73,7 +73,7 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 - Normal days: almost free (most months fall inside AWS free tiers or cost a few cents).
 - Each camera alert (3-photo sequence + reference photos): a fraction of a cent for the AI check.
-- **AI API key storage (AWS SSM Parameter Store Standard Tier `SecureString`)**: **US$0.00/month** (encrypted at rest using AWS-managed KMS; zero Secrets Manager fee).
+- **AI & Escalation settings/secrets storage (AWS SSM Parameter Store Standard Tier `SecureString`)**: **US$0.00/month** (encrypted at rest using AWS-managed KMS; zero Secrets Manager fee).
 - **Telegram / Webhook / Weekly Health Digest**: US$0.00/month.
 - **Offline heartbeat monitor**: checks every 15 min (~2,880 tiny Lambda runs/month), effectively US$0.00–$0.01/month within AWS free tiers.
 - **Backup contact escalation**: adds 3 Step Functions transitions only on unacknowledged falls (effectively US$0.00/month).
@@ -95,7 +95,7 @@ cp samconfig.toml.example samconfig.toml
 
 Open `cloud/samconfig.toml` and fill in:
 - `AlertEmail`: your email for alerts and digests
-- `AdminPassword`: a strong password to unlock the built-in `/admin/ai` AI settings web page
+- `AdminPassword`: a strong password to unlock the built-in `/admin/ai` Settings web page
 
 Then deploy:
 
@@ -106,17 +106,24 @@ sam build && sam deploy
 > Click the AWS SNS confirmation link sent to your email so email alerts are activated.
 
 Write down from **Outputs**:
-- `AdminAiConfigUrl`: web page to configure Primary & Backup AI endpoints and API keys
+- `AdminAiConfigUrl`: web page to manage AI providers, phone call escalation, wait timers, and notification secrets in AWS SSM
 - `EventsBucketName`
 - `HomeDevicePutOnlyPolicyArn`
 - `HeartbeatApiBaseUrl` (optional, only if you enabled `HeartbeatApiKey`)
 
-### Step 2. Configure Primary & Optional Backup AI in the Web UI (US$0/month SSM storage)
+### Step 2. Configure AI, Phone Call Escalation & Notifications in the Web UI (US$0/month SSM storage)
 
-Open **`AdminAiConfigUrl`** in your browser, sign in once with `AdminPassword`, and enter your **Primary** (and optional **Backup**) AI settings:
-- **OpenAI-compatible mode** (`openai`): fill in your provider's **Base URL** (the system calls `<Base URL>/chat/completions` with vision/image input), **Model ID**, and **API Secret Key**.
-- **Amazon Bedrock mode** (`bedrock`): fill in your Bedrock **Model ID** (authenticates via IAM Role, no API key needed).
-- Click **Save Configuration to AWS SSM**. Keys are stored encrypted as **AWS SSM Parameter Store Standard `SecureString` (US$0.00/month)**, never displayed again, and take effect automatically within 60 seconds with **no redeploy needed** whenever you rotate keys or switch models.
+Open **`AdminAiConfigUrl`** in your browser and sign in once with `AdminPassword`. Both sections save directly to **AWS SSM Parameter Store Standard `SecureString` (US$0.00/month)** and take effect automatically within 60 seconds with **no redeploy needed**:
+
+1. **AI Provider Settings**:
+   - **OpenAI-compatible mode** (`openai`): enter your provider's **Base URL** (calls `<Base URL>/chat/completions` with vision input), **Model ID**, and **API Secret Key**.
+   - **Amazon Bedrock mode** (`bedrock`): enter your Bedrock **Model ID** (authenticates via IAM Role, no API key needed).
+   - **Backup AI** is optional (`Disabled` by default).
+2. **Escalation & Notification Settings** (no need to put phone numbers or tokens in `samconfig.toml`):
+   - **Wait timers**: primary wait (`10–3600`s, default `120`s) and optional backup contact wait (`10–3600`s).
+   - **Automated phone call**: choose `Disabled`, `Twilio Voice` (recommended for Canada / North America — just enter your E.164 phone number like `+14165550199`, Twilio From Number, Account SID, and Auth Token), or `AWS End User Messaging Voice`.
+   - **Optional Pushover Emergency** (bypasses silent / Do Not Disturb mode), **Telegram family group**, **Generic Webhook**, and **Weekly Digest template**.
+   - All secrets and phone numbers are encrypted in SSM, never displayed back in the browser, and leaving password fields blank keeps your existing saved secrets.
 
 <details>
 <summary>All cloud parameters (Primary/Backup AI, Escalation, Pushover, Twilio, Webhook, Heartbeat)</summary>
@@ -132,7 +139,7 @@ Open **`AdminAiConfigUrl`** in your browser, sign in once with `AdminPassword`, 
 | AI | `BackupAiProvider`, `BackupAiModelId`, `BackupAiBaseUrl`, `BackupAiApiKeyParam` | **Optional** backup AI (`none`, `openai`, or `bedrock`; configured via `/admin/ai` UI or parameters) used automatically on HTTP 502 or any primary error. |
 | AI | `MinConfidence` | Minimum AI confidence score (default `0.75`). |
 | Escalation | `EscalationWaitSeconds`, `BackupEscalationWaitSeconds` | Primary & backup wait timers (default `120`s each). |
-| Escalation | `VoiceProvider` | `aws` (default) or `twilio`. |
+| Escalation | `VoiceProvider` | `none`, `aws`, or `twilio` (recommended to manage live via `/admin/ai`). |
 | Escalation | `EmergencyPhoneNumber`, `BackupEmergencyPhoneNumber` | E.164 numbers, e.g. `+19025551234`. |
 | Escalation | `VoiceOriginationNumber` | AWS Voice origination number (`VoiceProvider=aws`). |
 | Escalation | `TwilioAccountSid`, `TwilioAuthToken`, `TwilioFromNumber` | Twilio credentials (`VoiceProvider=twilio`). |
