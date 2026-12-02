@@ -67,7 +67,8 @@ open-fall-guard/
 │   │   └── weekly_digest/          # concise.txt, warm_family.txt, detailed_metrics.txt
 │   └── reference_images/           # shared/, <device_id>/, false-positives/<device_id>/
 ├── scripts/
-│   └── sync_artifacts.sh           # One-command sync of artifacts/ to S3
+│   ├── sync_artifacts.sh           # One-command sync of artifacts/ to S3
+│   └── eval_prompt.py              # Offline vision prompt batch evaluation script
 ├── local/                          # Runs on the home box (Windows / macOS / Linux; native Python or Docker)
 │   ├── app.py                      # Auto-loads .env, RTSP + YOLO screening, 3-frame burst upload, heartbeat pinger
 │   ├── start.bat                   # One-click Windows launcher (.venv + deps + app.py)
@@ -86,9 +87,11 @@ open-fall-guard/
 │       └── heartbeat/app.py        # HeartbeatFunction: POST ping, 15-min offline check, weekly health digest
 ├── tests/
 │   ├── cloud/test_pipeline.py
+│   ├── cloud/test_eval_prompt.py
 │   └── local/test_watcher.py
 ├── README.md                       # English (keep in sync with README.zh-CN.md)
 ├── README.zh-CN.md                 # 中文
+├── CHANGELOG.md                    # Pre-release & release change log ([Unreleased] section)
 └── AGENTS.md
 ```
 
@@ -114,7 +117,21 @@ open-fall-guard/
 - Prefer pay-per-request AWS services and Python stdlib HTTP over extra dependencies; state the monthly cost impact in the PR/summary for any new resource.
 - Keep the non-medical disclaimer in README, alerts, weekly digests, and any user-facing page.
 
-## 7. Completed Roadmap & Future Ideas
+## 7. Git Commit & Changelog Rules
+- **Conventional Commit Subject**: Always prefix commit subjects with `<type>(<optional-scope>): <short imperative summary>` (≤ 72 chars).
+  - Allowed types: `feat` (new feature), `fix` (bug fix), `docs` (docs/changelog only), `refactor` (code restructure without behavior change), `test` (tests only), `chore` (build/scripts/deps/config housekeeping).
+  - Optional scopes: `local`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`.
+  - Keep one logical concern per commit when practical so history stays easy to review and revert.
+- **Required Commit Body (File-Level Summary)**: For any non-trivial commit (more than a single-line typo fix), include a blank line followed by:
+  1. A 1–2 sentence overview explaining *why* the change was made.
+  2. A `Files:` bullet list summarizing what each added or modified file does (e.g., `- cloud/src/verify/app.py: ...`).
+  - Never include secrets, tokens, phone numbers, webhook URLs, or real AWS Account IDs in commit messages.
+- **Changelog Maintenance (`CHANGELOG.md`)**:
+  - Follows [Keep a Changelog](https://keepachangelog.com/) style. While pre-release, log notable changes under `## [Unreleased]` (`Added`, `Changed`, `Fixed`, `Removed`).
+  - Update `CHANGELOG.md` in the same commit for any user-facing or collaborator-impacting `feat`, `fix`, config, or deployment change.
+  - Explicitly note collaborator actions when required (e.g., *(requires `sam build && sam deploy`)*, *(run `./scripts/sync_artifacts.sh <BucketName>`)*, or *(update `local/.env`)*).
+
+## 8. Completed Roadmap & Future Ideas
 Implemented milestones:
 - [x] **Multi-frame burst upload** (3 frames spaced 1.5s apart) & full-burst privacy cleanup.
 - [x] **Second-contact escalation** in Step Functions + **Pushover Emergency** & **Twilio Voice** drivers.
