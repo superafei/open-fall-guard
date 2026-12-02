@@ -184,6 +184,7 @@ docker run -d --restart unless-stopped --env-file .env openfallguard-local
 
 All user-editable templates and AI reference images live in one folder — [`artifacts/`](artifacts/README.md):
 
+- `artifacts/templates/prompts/verify_system.txt`: edit the cloud AI verification system prompt (live-reloaded from S3 without redeploying).
 - `artifacts/templates/alerts/`: edit alert, voice script, offline, and recovery wording.
 - `artifacts/templates/weekly_digest/`: pick between `concise.txt`, `warm_family.txt`, `detailed_metrics.txt`, or add your own `.txt` template.
 - `artifacts/reference_images/`: drop normal room photos into `shared/` or `<device_id>/` (e.g., `living-room-01/sofa.jpg`). Cloud AI automatically includes them on every check!

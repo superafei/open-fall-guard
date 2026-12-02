@@ -7,6 +7,8 @@
 ```text
 artifacts/
 ├── templates/
+│   ├── prompts/                    # 云端 AI 校验提示词（可热更新，无需重新部署）
+│   │   └── verify_system.txt       # 跌倒识别 System Prompt（必须保留 JSON 输出格式要求）
 │   ├── alerts/                     # 各类告警与语音/通知文案模板
 │   │   ├── fall_alert.txt          # 首次跌倒提醒（邮件 / Telegram / Webhook）
 │   │   ├── escalation_voice.txt    # 电话语音播报稿（AWS Voice / Twilio）

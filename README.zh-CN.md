@@ -181,6 +181,7 @@ docker run -d --restart unless-stopped --env-file .env openfallguard-local
 
 所有提醒文案、每周健康简报模板和 AI 辅助识别图片都统一放在 [`artifacts/`](artifacts/README.md) 目录中：
 
+- `artifacts/templates/prompts/verify_system.txt`：云端 AI 跌倒校验系统提示词（同步到 S3 即可热更新，无需重新部署）。
 - `artifacts/templates/alerts/`：告警邮件、语音外呼稿、离线与恢复文案模板。
 - `artifacts/templates/weekly_digest/`：3 套内置每周健康简报模板（`concise.txt` 简洁版、`warm_family.txt` 温暖家人版、`detailed_metrics.txt` 详细数据版），也可以新增自己的模板。
 - `artifacts/reference_images/`：把房间正常照片（如沙发、床、宠物）放进 `shared/` 或 `<device_id>/`（例如 `living-room-01/`），云端每次调用 AI 都会自动附带这些参考图。

@@ -517,6 +517,9 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             "artifacts/reference_images/false-positives/lr-1/100_fp1.jpg": {"Body": io.BytesIO(b"fp_img")},
             "artifacts/reference_images/lr-1/sofa.png": {"Body": io.BytesIO(b"room_img")},
             "artifacts/reference_images/shared/pet.jpg": {"Body": io.BytesIO(b"shared_img")},
+            "artifacts/templates/prompts/verify_system.txt": {
+                "Body": io.BytesIO(b"CUSTOM SYSTEM PROMPT FOR FALL VERIFICATION")
+            },
             "artifacts/templates/alerts/fall_alert.txt": {
                 "Body": io.BytesIO(b"CUSTOM ALERT {room_name}: {reason} -> {ack_url}")
             },
@@ -581,6 +584,12 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertEqual(img_blocks[1]["format"], "png")
         text_joined = "\n".join(b["text"] for b in content if "text" in b)
         self.assertIn("USER-CONFIRMED FALSE POSITIVE", text_joined)
+
+        # Custom S3 system prompt override passed to AI provider
+        self.assertEqual(
+            bedrock.converse.call_args.kwargs["system"],
+            [{"text": "CUSTOM SYSTEM PROMPT FOR FALL VERIFICATION"}],
+        )
 
         # Custom S3 alert template used in SNS
         self.assertTrue(sns.publish.call_args.kwargs["Message"].startswith("CUSTOM ALERT Living Room: On floor"))
@@ -746,6 +755,7 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
 
     def test_artifact_templates_stay_in_sync_with_builtin_defaults(self):
         pairs = [
+            ("artifacts/templates/prompts/verify_system.txt", verify_app.SYSTEM_PROMPT),
             ("artifacts/templates/alerts/fall_alert.txt", verify_app.DEFAULT_FALL_ALERT_TEMPLATE),
             ("artifacts/templates/alerts/escalation_voice.txt", escalate_app.DEFAULT_VOICE_TEMPLATE),
             ("artifacts/templates/alerts/escalation_fallback.txt", escalate_app.DEFAULT_FALLBACK_TEMPLATE),

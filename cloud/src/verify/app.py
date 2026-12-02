@@ -428,10 +428,15 @@ def _extract_openai_text(response_body: str) -> str:
     raise ValueError("OpenAI-compatible response contained no text content")
 
 
-def _call_bedrock_provider(bedrock_client, model_id: str, blocks: list) -> dict:
+def _call_bedrock_provider(
+    bedrock_client,
+    model_id: str,
+    blocks: list,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> dict:
     response = bedrock_client.converse(
         modelId=model_id,
-        system=[{"text": SYSTEM_PROMPT}],
+        system=[{"text": system_prompt}],
         messages=[{"role": "user", "content": _to_bedrock_content(blocks)}],
         inferenceConfig={"temperature": 0.0, "maxTokens": 256},
     )
@@ -446,6 +451,7 @@ def _call_openai_provider(
     base_url: str,
     api_key_ssm_param: str,
     blocks: list,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> dict:
     clean_base = str(base_url or "").strip().rstrip("/")
     if not clean_base or not (clean_base.startswith("https://") or clean_base.startswith("http://")):
@@ -455,7 +461,7 @@ def _call_openai_provider(
     payload = {
         "model": model_id,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": _to_openai_content(blocks)},
         ],
         "temperature": 0.0,
@@ -556,9 +562,16 @@ def _load_ai_provider_configs(ssm_client=None) -> tuple:
     return primary_cfg, backup_cfg
 
 
-def _invoke_ai_provider(cfg: dict, bedrock_client, ssm_client, http_request, blocks: list) -> dict:
+def _invoke_ai_provider(
+    cfg: dict,
+    bedrock_client,
+    ssm_client,
+    http_request,
+    blocks: list,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> dict:
     if cfg["provider"] == "bedrock":
-        return _call_bedrock_provider(bedrock_client, cfg["model_id"], blocks)
+        return _call_bedrock_provider(bedrock_client, cfg["model_id"], blocks, system_prompt=system_prompt)
     if cfg["provider"] == "openai":
         return _call_openai_provider(
             http_request,
@@ -567,6 +580,7 @@ def _invoke_ai_provider(cfg: dict, bedrock_client, ssm_client, http_request, blo
             cfg["base_url"],
             cfg["api_key_ssm_param"],
             blocks,
+            system_prompt=system_prompt,
         )
     raise ValueError(f"Unsupported AI provider: {cfg['provider']}")
 
@@ -584,10 +598,18 @@ def _verify_with_failover(
     ssm_client,
     http_request,
     blocks: list,
+    system_prompt: str = SYSTEM_PROMPT,
 ) -> tuple:
     """Invoke primary AI provider; on HTTP 502 or ANY exception, fail over to backup if configured."""
     try:
-        verdict = _invoke_ai_provider(primary_cfg, bedrock_client, ssm_client, http_request, blocks)
+        verdict = _invoke_ai_provider(
+            primary_cfg,
+            bedrock_client,
+            ssm_client,
+            http_request,
+            blocks,
+            system_prompt=system_prompt,
+        )
         return verdict, {
             "ai_slot": "primary",
             "ai_provider": primary_cfg["provider"],
@@ -615,7 +637,14 @@ def _verify_with_failover(
             backup_cfg["model_id"],
         )
         try:
-            verdict = _invoke_ai_provider(backup_cfg, bedrock_client, ssm_client, http_request, blocks)
+            verdict = _invoke_ai_provider(
+                backup_cfg,
+                bedrock_client,
+                ssm_client,
+                http_request,
+                blocks,
+                system_prompt=system_prompt,
+            )
             logger.info(
                 "Backup AI verification succeeded provider=%s model=%s",
                 backup_cfg["provider"],
@@ -821,6 +850,8 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
         max_reference_images=max_ref_images,
     )
 
+    system_prompt = _load_template(s3_client, bucket, "prompts/verify_system.txt", SYSTEM_PROMPT)
+
     verdict, ai_meta = _verify_with_failover(
         primary_cfg,
         backup_cfg,
@@ -828,10 +859,12 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
         ssm_client,
         req_fn,
         blocks,
+        system_prompt=system_prompt,
     )
     is_confirmed_fall = bool(verdict["is_fall"] and verdict["confidence"] >= min_confidence)
+    safe_reason = " ".join(str(verdict.get("reason", "")).split())[:200]
     logger.info(
-        "Verification complete device_id=%s frames=%d slot=%s provider=%s model=%s failover=%s is_fall=%s confidence=%.2f",
+        "Verification complete device_id=%s frames=%d slot=%s provider=%s model=%s failover=%s is_fall=%s confidence=%.2f reason=%s",
         device_id,
         len(event_frames),
         ai_meta["ai_slot"],
@@ -840,6 +873,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
         ai_meta["failover_used"],
         verdict["is_fall"],
         verdict["confidence"],
+        safe_reason,
     )
 
     _record_weekly_stats(dynamodb_resource, devices_table, device_id, is_confirmed_fall=is_confirmed_fall)

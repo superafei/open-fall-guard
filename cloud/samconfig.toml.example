@@ -14,26 +14,11 @@ confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
 resolve_s3 = true
 
-# === Optional: configure AI via parameters instead of the /admin/ai Web UI ===
-#   "PrimaryAiProvider=openai",
-#   "PrimaryAiModelId=<your-primary-vision-model>",
-#   "PrimaryAiBaseUrl=<your-openai-compatible-base-url>",
-#   "BackupAiProvider=openai",
-#   "BackupAiModelId=<your-backup-vision-model>",
-#   "BackupAiBaseUrl=<your-backup-openai-compatible-base-url>",
-#
-# === Optional Notifications & Escalation ===
-#   "TelegramBotToken=123456:ABC...",
-#   "TelegramChatId=-1001234567890",
-#   "HeartbeatApiKey=change-me-to-24-char-random-secret",
-#   "EmergencyPhoneNumber=+19025551234",
-#   "VoiceOriginationNumber=+19025550100",
-#   "BackupEmergencyPhoneNumber=+19025555678",
-#   "PushoverAppToken=...",
-#   "PushoverUserKey=...",
-#   "WebhookUrl=https://..."
-parameter_overrides = [
-  "AlertEmail=you@example.com",
-  "AdminPassword=change-me-to-a-strong-password",
-  "WeeklyDigestTemplate=concise",
-]
+# IMPORTANT: AWS SAM CLI requires parameter_overrides to be a SINGLE space-separated string (NOT a TOML array).
+# To add optional parameters, append Key=\"Value\" inside the same string below, e.g.:
+#   TelegramBotToken=\"123456:ABC...\" TelegramChatId=\"-1001234567890\"
+#   HeartbeatApiKey=\"change-me-to-24-char-random-secret\"
+#   EmergencyPhoneNumber=\"+19025551234\" VoiceOriginationNumber=\"+19025550100\"
+#   BackupEmergencyPhoneNumber=\"+19025555678\"
+#   PushoverAppToken=\"...\" PushoverUserKey=\"...\" WebhookUrl=\"https://...\"
+parameter_overrides = "AlertEmail=\"you@example.com\" AdminPassword=\"change-me-to-a-strong-password\" WeeklyDigestTemplate=\"concise\""

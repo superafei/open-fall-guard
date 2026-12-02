@@ -29,7 +29,7 @@ Open-source, self-hosted, privacy-first **home senior fall-detection & escalatin
   - **Equal-peer AI Provider Layer + Optional Backup Failover**: supports `openai` (any standard OpenAI Chat Completions multimodal endpoint) and `bedrock` (Amazon Bedrock Converse — safely skipping `reasoningContent` blocks) as symmetric peers via `/admin/ai` Web UI (stored in SSM `/openfallguard/ai-config`) or `PrimaryAi*`/`BackupAi*` parameters (`BackupAiProvider` defaults to `none` and is optional). Neither hardcoded model lists nor default URLs are shown in the UI — users enter their own Base URL, Model ID, and API Secret Key. When Backup is configured, HTTP 502, Bedrock `ValidationException`/allowlisting, timeout, malformed JSON, or any other exception from primary automatically fails over to backup reusing already-loaded S3 bytes.
   - **Lowest-cost secure key storage & live updates (`cloud/src/config/app.py`)**: `ConfigFunction` serves a password-protected `/admin/ai` page (HMAC-signed `HttpOnly; Secure` session cookie, fail-closed when `AdminPassword` is blank) that saves non-secret provider/Base URL/Model JSON to `/openfallguard/ai-config` and writes API keys directly to **AWS SSM Parameter Store Standard Tier `SecureString`** (`$0.00/month`, KMS-encrypted, never echoed back). `VerifyFunction` caches SSM config/keys with a 60s TTL so key or model changes take effect live without redeploying.
   - Automatically discovers up to `MAX_REFERENCE_IMAGES` (default `4`) reference photos from S3 `artifacts/reference_images/` (prioritizing `false-positives/{device_id}/`, then `{device_id}/`, then `shared/`, plus legacy `DevicesTable.reference_image_keys`) and includes them in every AI verification call with explicit labels distinguishing normal baselines vs. user-confirmed false positives.
-  - Loads alert message templates from S3 `artifacts/templates/alerts/fall_alert.txt` (falling back to built-in default).
+  - Loads system prompt from S3 `artifacts/templates/prompts/verify_system.txt` and alert message templates from S3 `artifacts/templates/alerts/fall_alert.txt` (falling back to built-in defaults).
   - Atomically increments weekly counters (`weekly_screened`, `weekly_false_positives`, `weekly_confirmed_falls`) on `DevicesTable`.
   - **False Positive**: Immediately deletes ALL frames in the burst (`s3:DeleteObject`), sends no alert.
   - **Confirmed Fall**: Writes a `PENDING` event record (`s3_key`, `s3_keys`, `ai_provider`, `ai_model`, `ai_slot`, random `ack_token`, + 24h TTL) to `EventsTable`, sends instant **Telegram** photo/media-group alert (with Inline Keyboard button to `ack_url`) + optional **generic Webhook** JSON + **SNS Email**, and starts **AWS Step Functions (`EscalationStateMachine`)**.
@@ -62,6 +62,7 @@ open-fall-guard/
 ├── artifacts/                      # User-editable templates & AI reference photos (synced to S3 artifacts/)
 │   ├── README.md
 │   ├── templates/
+│   │   ├── prompts/                # verify_system.txt (live-overridable AI system prompt)
 │   │   ├── alerts/                 # fall_alert, escalation_voice, escalation_fallback, offline_alert, recovery_alert
 │   │   └── weekly_digest/          # concise.txt, warm_family.txt, detailed_metrics.txt
 │   └── reference_images/           # shared/, <device_id>/, false-positives/<device_id>/
