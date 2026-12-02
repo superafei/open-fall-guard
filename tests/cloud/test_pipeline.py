@@ -1187,6 +1187,16 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         # After 60s fetches updated key
         self.assertEqual(verify_app._get_ssm_api_key(ssm, "/openfallguard/primary-ai-api-key", now=2065.0), "sk-rotated-new-key")
 
+    def test_parse_json_response_handles_prose_and_multiple_braces(self):
+        messy = 'Here is my assessment {note}: {"is_fall": true, "confidence": 0.87, "reason": "Person on floor"} Hope this helps.'
+        verdict = verify_app._parse_json_response(messy)
+        self.assertTrue(verdict["is_fall"])
+        self.assertAlmostEqual(verdict["confidence"], 0.87)
+        self.assertEqual(verdict["reason"], "Person on floor")
+
+        with self.assertRaises(json.JSONDecodeError):
+            verify_app._parse_json_response('{"is_fall": true, "reason": "truncated mid-sentence')
+
 
 if __name__ == "__main__":
     unittest.main()

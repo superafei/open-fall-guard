@@ -139,16 +139,35 @@ def _image_format_for_key(key: str) -> str:
 
 
 def _parse_json_response(text: str) -> dict:
-    cleaned = str(text or "").strip()
+    raw = str(text or "").strip()
+    cleaned = raw
     fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL)
     if fence_match:
-        cleaned = fence_match.group(1)
-    elif not cleaned.startswith("{"):
-        brace_match = re.search(r"\{.*\}", cleaned, re.DOTALL)
-        if brace_match:
-            cleaned = brace_match.group(0)
-    data = json.loads(cleaned)
+        cleaned = fence_match.group(1).strip()
+
+    data = None
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            data = parsed
+    except json.JSONDecodeError:
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r"\{", raw):
+            try:
+                candidate, _ = decoder.raw_decode(raw[match.start() :])
+                if isinstance(candidate, dict) and "is_fall" in candidate:
+                    data = candidate
+                    break
+            except json.JSONDecodeError:
+                continue
+        if data is None:
+            snippet = " ".join(raw.split())[:200]
+            logger.warning("Unparseable AI response snippet=%r", snippet)
+            raise
+
     if not isinstance(data, dict) or "is_fall" not in data:
+        snippet = " ".join(raw.split())[:200]
+        logger.warning("AI response JSON missing 'is_fall' snippet=%r", snippet)
         raise ValueError("AI response JSON missing required 'is_fall' field")
     return {
         "is_fall": bool(data.get("is_fall", False)),
@@ -417,7 +436,11 @@ def _extract_openai_text(response_body: str) -> str:
     choices = payload.get("choices") or []
     if not choices:
         raise ValueError("OpenAI-compatible response contained no choices")
-    msg_content = (choices[0].get("message") or {}).get("content")
+    choice = choices[0]
+    finish_reason = choice.get("finish_reason")
+    if finish_reason == "length":
+        logger.warning("OpenAI-compatible response hit token limit (finish_reason=length)")
+    msg_content = (choice.get("message") or {}).get("content")
     if isinstance(msg_content, str):
         return msg_content
     if isinstance(msg_content, list):
@@ -438,7 +461,7 @@ def _call_bedrock_provider(
         modelId=model_id,
         system=[{"text": system_prompt}],
         messages=[{"role": "user", "content": _to_bedrock_content(blocks)}],
-        inferenceConfig={"temperature": 0.0, "maxTokens": 256},
+        inferenceConfig={"temperature": 0.0, "maxTokens": 1024},
     )
     raw_text = _extract_bedrock_text(response)
     return _parse_json_response(raw_text)
@@ -465,7 +488,7 @@ def _call_openai_provider(
             {"role": "user", "content": _to_openai_content(blocks)},
         ],
         "temperature": 0.0,
-        "max_tokens": 256,
+        "max_tokens": 1024,
     }
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     status, resp_text = http_request(
