@@ -1,17 +1,24 @@
-# AI 辅助识别参考图目录（Reference Images）
+# AI Reference Images (`artifacts/reference_images/`)
 
-把有助于 AI 准确区分“正常居家场景”和“真实跌倒”的照片放到这里（支持 `.jpg`、`.jpeg`、`.png`），云端每次调用 Bedrock 时会自动附带这些参考图。
+**English** | [中文](README.zh-CN.md)
 
-## 推荐目录放法
+Place photos here that help the cloud AI distinguish **normal everyday home scenes** from a **real fall** (supports `.jpg`, `.jpeg`, `.png`). Every cloud AI verification call (both OpenAI-compatible APIs and Amazon Bedrock) automatically includes matching reference images.
 
-- `shared/`：所有摄像头共用的参考图（例如家里宠物、常见家具/地毯）。
-- `<device_id>/`：某个具体房间的正常环境照（例如 `living-room-01/sofa-normal.jpg`、`living-room-01/empty-floor.jpg`）。
-- `false-positives/<device_id>/`：当你在告警确认页点击 **“误报”** 并授权后，系统会自动把该误报截图存到云端此目录，持续减少同类误报；你也可以随时手动删掉不需要的图。
+## Recommended Folder Layout
 
-## 上传到云端
+- `shared/`: Reference photos shared across all cameras (for example, family pets, dark rugs, or low furniture).
+- `<device_id>/`: Normal baseline photos for a specific room (for example, `living-room-01/sofa-normal.jpg`, `living-room-01/empty-floor.jpg`).
+- `false-positives/<device_id>/`: When you click **False Positive** on the alert confirmation page and confirm authorization, the system automatically archives that snapshot into this folder in S3 so future AI prompts learn to ignore similar scenes. You can delete any image from S3 anytime.
 
-```bash
-./scripts/sync_artifacts.sh <你的 EventsBucketName>
-```
+## Upload to the Cloud
 
-> 建议每个房间保留 2–4 张最具代表性的参考图即可。系统默认每次最多向 AI 附带 4 张参考图（优先该房间最近的授权误报图和房间基准图），以保持响应速度与每月 US\$1–2 的低成本。
+- **macOS / Linux**:
+  ```bash
+  ./scripts/sync_artifacts.sh <YourEventsBucketName>
+  ```
+- **Windows (PowerShell)**:
+  ```powershell
+  aws s3 sync artifacts s3://<YourEventsBucketName>/artifacts --region ca-central-1 --exclude "*README*.md"
+  ```
+
+> Tip: 2–4 representative photos per room is plenty. By default, the system attaches up to 4 reference images per AI call (prioritizing recent authorized false positives for that room, then room baselines, then `shared/`) to keep response times fast and monthly cost around US$1–2.

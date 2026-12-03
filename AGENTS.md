@@ -122,9 +122,8 @@ open-fall-guard/
   - Allowed types: `feat` (new feature), `fix` (bug fix), `docs` (docs/changelog only), `refactor` (code restructure without behavior change), `test` (tests only), `chore` (build/scripts/deps/config housekeeping).
   - Optional scopes: `local`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`.
   - Keep one logical concern per commit when practical so history stays easy to review and revert.
-- **Required Commit Body (File-Level Summary)**: For any non-trivial commit (more than a single-line typo fix), include a blank line followed by:
-  1. A 1–2 sentence overview explaining *why* the change was made.
-  2. A `Files:` bullet list summarizing what each added or modified file does (e.g., `- cloud/src/verify/app.py: ...`).
+- **Concise Commit Body**: For any non-trivial commit (more than a single-line typo fix), include a blank line followed by a short 1–2 sentence overview explaining *why* and *what* changed at a high level.
+  - Do **not** list modified/added file names in the commit body (Git already tracks changed files automatically).
   - Never include secrets, tokens, phone numbers, webhook URLs, or real AWS Account IDs in commit messages.
 - **Changelog Maintenance (`CHANGELOG.md`)**:
   - Follows [Keep a Changelog](https://keepachangelog.com/) style. While pre-release, log notable changes under `## [Unreleased]` (`Added`, `Changed`, `Fixed`, `Removed`).

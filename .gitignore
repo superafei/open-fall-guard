@@ -22,9 +22,10 @@ cloud/samconfig.toml
 *.pt
 *.onnx
 
-# Private home reference photos (keep README.md only)
+# Private home reference photos (keep READMEs only)
 artifacts/reference_images/*
 !artifacts/reference_images/README.md
+!artifacts/reference_images/README.zh-CN.md
 
 # OS & editor files
 .DS_Store
