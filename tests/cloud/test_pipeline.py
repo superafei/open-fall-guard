@@ -1267,6 +1267,10 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
         os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
         os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["PRIMARY_AI_MODEL_ID"] = ""
+        os.environ["PRIMARY_AI_BASE_URL"] = ""
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+        os.environ["BACKUP_AI_BASE_URL"] = ""
 
         resp_login = config_app.handle_config_request(
             {
@@ -1712,6 +1716,10 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
         os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
         os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["PRIMARY_AI_MODEL_ID"] = ""
+        os.environ["PRIMARY_AI_BASE_URL"] = ""
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+        os.environ["BACKUP_AI_BASE_URL"] = ""
 
         resp_login = config_app.handle_config_request(
             {
@@ -1956,15 +1964,23 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             Name, {"Value": Value, "Type": Type}
         )
 
-        # 1. GET page shows Stage 1 / Stage 2, no wait-timer inputs, no email_provider dropdown
+        # 1. GET page shows 2. Channels (Channel 1 / Channel 2), SMTP host/port presets, 3. Weekly Health Digest dropdown
         resp_get = config_app.handle_config_request(
             {"rawPath": "/prod/admin/ai", "requestContext": {"http": {"method": "GET"}}, "cookies": [cookie_pair]},
             ssm_client=ssm,
             now=1005,
         )
         self.assertEqual(resp_get["statusCode"], 200)
-        self.assertIn("Stage 1", resp_get["body"])
-        self.assertIn("Stage 2", resp_get["body"])
+        self.assertIn("2. Channels", resp_get["body"])
+        self.assertIn("Channel 1", resp_get["body"])
+        self.assertIn("Channel 2", resp_get["body"])
+        self.assertIn("3. Weekly Health Digest", resp_get["body"])
+        self.assertIn("name='initial_channel'", resp_get["body"])
+        self.assertIn("name='smtp_host_preset'", resp_get["body"])
+        self.assertIn("smtp.163.com", resp_get["body"])
+        self.assertIn("smtp.gmail.com", resp_get["body"])
+        self.assertIn("smtp.mail.me.com", resp_get["body"])
+        self.assertIn("<select id='weekly_digest_template'", resp_get["body"])
         self.assertNotIn("name='escalation_wait_seconds'", resp_get["body"])
         self.assertNotIn("name='email_provider'", resp_get["body"])
         self.assertNotIn("name='smtp_inline_photos'", resp_get["body"])
@@ -2038,6 +2054,201 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertEqual(res_tw["action"], "twilio_voice_call_placed")
         self.assertTrue(all("twilio.com" in u for u in posts2))
         self.assertFalse(any("api.pushover.net" in u for u in posts2))
+
+        # 5. One-click Pushover Test button calls Pushover API with saved keys
+        po_test_calls = []
+        resp_po_test = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": "form_section=pushover_test",
+            },
+            ssm_client=ssm,
+            now=1020,
+            http_post=lambda url, data, headers=None: (po_test_calls.append((url, data)) or 200, '{"status":1}'),
+        )
+        self.assertEqual(resp_po_test["statusCode"], 200)
+        self.assertEqual(len(po_test_calls), 1)
+        self.assertIn("api.pushover.net", po_test_calls[0][0])
+        self.assertEqual(po_test_calls[0][1]["priority"], "2")
+
+        # 6. One-click Twilio Test Call button places call (and falls back cleanly on Trial HTTP 400)
+        import urllib.error
+
+        tw_test_calls = []
+
+        def fake_tw_trial(url, data, headers=None):
+            tw_test_calls.append((url, data))
+            if "Twiml" in data:
+                raise urllib.error.HTTPError(url, 400, "Bad Request", hdrs=None, fp=None)
+            return 201, '{"sid":"CA123"}'
+
+        resp_tw_test = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": "form_section=twilio_test",
+            },
+            ssm_client=ssm,
+            now=1025,
+            http_post=fake_tw_trial,
+        )
+        self.assertEqual(resp_tw_test["statusCode"], 200)
+        self.assertEqual(len(tw_test_calls), 2)
+        self.assertIn("Url", tw_test_calls[1][1])
+        self.assertIn("Trial fallback", resp_tw_test["body"])
+
+        # 7. Section 3 Weekly Health Digest dropdown saves independently without overwriting Channel 1/2
+        resp_digest = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": "form_section=digest&weekly_digest_template=warm_family",
+            },
+            ssm_client=ssm,
+            now=1030,
+        )
+        self.assertEqual(resp_digest["statusCode"], 200)
+        after_digest = json.loads(ssm_store["/openfallguard/escalation-config"]["Value"])
+        self.assertEqual(after_digest["weekly_digest_template"], "warm_family")
+        self.assertEqual(after_digest["smtp_host"], "smtp.163.com")
+        self.assertEqual(after_digest["escalation_channel"], "twilio")
+
+    def test_bedrock_ui_hides_url_key_and_pushover_normal_fires_in_channel1(self):
+        import urllib.parse
+
+        os.environ["ADMIN_PASSWORD"] = "family-secret-pass"
+        os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["PRIMARY_AI_MODEL_ID"] = ""
+        os.environ["PRIMARY_AI_BASE_URL"] = ""
+        os.environ["BACKUP_AI_MODEL_ID"] = ""
+        os.environ["BACKUP_AI_BASE_URL"] = ""
+
+        resp_login = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=family-secret-pass",
+            },
+            now=1000,
+        )
+        cookie_pair = resp_login["cookies"][0].split(";", 1)[0]
+
+        ssm_store = {}
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: (
+            {"Parameter": {"Value": ssm_store[Name]["Value"]}}
+            if Name in ssm_store
+            else (_ for _ in ()).throw(KeyError(Name))
+        )
+        ssm.put_parameter.side_effect = lambda Name, Value, Type="String", Overwrite=True: ssm_store.__setitem__(
+            Name, {"Value": Value, "Type": Type}
+        )
+
+        # 1. GET page shows Model Name, Bedrock notice (no hardcoded model dropdown), Pushover Normal checkbox, and NO SMS option
+        resp_get = config_app.handle_config_request(
+            {"rawPath": "/prod/admin/ai", "requestContext": {"http": {"method": "GET"}}, "cookies": [cookie_pair]},
+            ssm_client=ssm,
+            now=1005,
+        )
+        self.assertEqual(resp_get["statusCode"], 200)
+        self.assertIn("Model Name", resp_get["body"])
+        self.assertIn("Provider Mode", resp_get["body"])
+        self.assertIn("Amazon Bedrock Notice", resp_get["body"])
+        self.assertIn("AWS Support ticket", resp_get["body"])
+        self.assertNotIn("primary_bedrock_model_preset", resp_get["body"])
+        self.assertNotIn("amazon.nova-lite-v1:0", resp_get["body"])
+        self.assertIn("Also send the Pushover Normal Alert in Channel 1", resp_get["body"])
+        self.assertIn("cb.checked=true", resp_get["body"])
+        self.assertNotIn("twilio_sms", resp_get["body"])
+
+        # 2. Saving Bedrock primary via user-entered Model Name stores model cleanly with blank base_url
+        resp_br = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": urllib.parse.urlencode(
+                    {
+                        "form_section": "ai",
+                        "primary_provider": "bedrock",
+                        "primary_model_id": "global.amazon.nova-2-lite-v1:0",
+                        "backup_provider": "none",
+                    }
+                ),
+            },
+            ssm_client=ssm,
+            now=1010,
+        )
+        self.assertEqual(resp_br["statusCode"], 200)
+        saved_ai = json.loads(ssm_store["/openfallguard/ai-config"]["Value"])
+        self.assertEqual(saved_ai["primary"]["provider"], "bedrock")
+        self.assertEqual(saved_ai["primary"]["model_id"], "global.amazon.nova-2-lite-v1:0")
+        self.assertEqual(saved_ai["primary"]["base_url"], "")
+
+        # 3. Saving Channel 2 = Pushover with pushover_channel1_normal checked triggers priority=0 Pushover in VerifyFunction
+        resp_po = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": urllib.parse.urlencode(
+                    {
+                        "form_section": "escalation",
+                        "initial_channel": "sns",
+                        "escalation_channel": "pushover",
+                        "pushover_app_token": "PO_APP_CH1_TEST",
+                        "pushover_user_key": "PO_USER_CH1_TEST",
+                        "pushover_channel1_normal": "1",
+                    }
+                ),
+            },
+            ssm_client=ssm,
+            now=1015,
+        )
+        self.assertEqual(resp_po["statusCode"], 200)
+        saved_esc = json.loads(ssm_store["/openfallguard/escalation-config"]["Value"])
+        self.assertTrue(saved_esc["pushover_channel1_normal"])
+
+        verify_app._SSM_CONFIG_CACHE.clear()
+        s3 = MagicMock()
+        s3.get_object.side_effect = lambda Bucket, Key: (
+            {"Body": io.BytesIO(b"\xff\xd8\xff\xe0jpgdata")}
+            if Key.startswith("events/")
+            else (_ for _ in ()).throw(KeyError(Key))
+        )
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {"Item": {"device_id": "lr-1", "room_name": "Living Room"}}
+        bedrock = MagicMock()
+        bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps({"reason": "Person on floor", "is_fall": True, "confidence": 0.93})}]}}
+        }
+        sns = MagicMock()
+        sfn = MagicMock()
+        po_calls = []
+
+        def fake_http(url, body, content_type, headers=None):
+            po_calls.append((url, urllib.parse.parse_qs(body.decode("utf-8"))))
+            return 200, '{"status":1}'
+
+        v_res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            http_request=fake_http,
+        )
+        self.assertTrue(v_res["pushover_normal_sent"])
+        self.assertEqual(len(po_calls), 1)
+        self.assertIn("api.pushover.net", po_calls[0][0])
+        self.assertEqual(po_calls[0][1]["priority"], ["0"])
+        self.assertIn("attachment_base64", po_calls[0][1])
+        sns.publish.assert_called_once()
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import smtplib
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from urllib.parse import unquote_plus
@@ -24,6 +25,7 @@ MAX_BURST_FRAMES = 5
 DEFAULT_MAX_REFERENCE_IMAGES = 4
 DEFAULT_AI_HTTP_TIMEOUT_SECONDS = 15.0
 DEFAULT_SSM_CACHE_TTL_SECONDS = 60.0
+PUSHOVER_API_URL = "https://api.pushover.net/1/messages.json"
 SUPPORTED_AI_PROVIDERS = {"openai", "bedrock"}
 IMAGE_FORMATS = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png"}
 
@@ -884,6 +886,47 @@ def _send_webhook_fall_alert(
         return False
 
 
+def _send_pushover_normal_alert(
+    http_request,
+    app_token: str,
+    user_key: str,
+    room_name: str,
+    reason: str,
+    confidence: float,
+    wait_seconds: int,
+    ack_url: str,
+    event_frames: list,
+) -> bool:
+    if not (app_token and user_key):
+        return False
+    payload = {
+        "token": app_token,
+        "user": user_key,
+        "title": f"OpenFallGuard Alert: {room_name}",
+        "message": f"Possible fall ({confidence:.0%}). {reason} Tap link to confirm within {wait_seconds}s.",
+        "priority": "0",
+    }
+    if ack_url and ack_url.startswith("http"):
+        payload["url"] = ack_url
+        payload["url_title"] = "View Snapshot & Cancel Escalation"
+    if event_frames:
+        latest_key, latest_bytes = event_frames[-1]
+        if latest_bytes and len(latest_bytes) <= 2_500_000:
+            fmt = _image_format_for_key(latest_key) or "jpeg"
+            payload["attachment_base64"] = base64.b64encode(latest_bytes).decode("ascii")
+            payload["attachment_type"] = f"image/{fmt}"
+    try:
+        body = urllib.parse.urlencode(payload).encode("utf-8")
+        status, _ = http_request(PUSHOVER_API_URL, body, "application/x-www-form-urlencoded")
+        if status < 200 or status >= 300:
+            raise RuntimeError(f"HTTP {status}")
+        logger.info("Pushover normal Channel 1 alert sent")
+        return True
+    except Exception as exc:
+        logger.warning("Pushover normal Channel 1 alert failed error=%s", type(exc).__name__)
+        return False
+
+
 def _default_smtp_send(
     host: str,
     port: int,
@@ -931,6 +974,9 @@ def _default_smtp_send(
 
 def _resolve_smtp_settings(esc_cfg: dict, esc_secrets: dict) -> dict:
     host = str(esc_cfg.get("smtp_host") or "").strip()
+    init_ch = str(esc_cfg.get("initial_channel") or "").strip().lower()
+    if init_ch and init_ch != "smtp":
+        return {}
     provider = str(esc_cfg.get("email_provider") or ("smtp" if host else "sns")).strip().lower()
     if not host or provider == "sns":
         return {}
@@ -981,13 +1027,19 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None, smt
         backup_wait_seconds = 120
     ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
     max_ref_images = max(0, min(6, int(os.environ.get("MAX_REFERENCE_IMAGES", str(DEFAULT_MAX_REFERENCE_IMAGES)))))
-    telegram_token = str(esc_secrets.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip()
+    init_channel = str(esc_cfg.get("initial_channel") or "").strip().lower()
+    allow_chat = (not init_channel) or (init_channel == "telegram")
+    telegram_token = str(esc_secrets.get("telegram_bot_token") or os.environ.get("TELEGRAM_BOT_TOKEN", "")).strip() if allow_chat else ""
     telegram_chat_id = (
-        str(esc_cfg.get("telegram_chat_id") or "").strip()
-        if "telegram_chat_id" in esc_cfg
-        else os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        (
+            str(esc_cfg.get("telegram_chat_id") or "").strip()
+            if "telegram_chat_id" in esc_cfg
+            else os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        )
+        if allow_chat
+        else ""
     )
-    webhook_url = str(esc_secrets.get("webhook_url") or os.environ.get("WEBHOOK_URL", "")).strip()
+    webhook_url = str(esc_secrets.get("webhook_url") or os.environ.get("WEBHOOK_URL", "")).strip() if allow_chat else ""
 
     primary_cfg, backup_cfg = _load_ai_provider_configs(ssm_client=ssm_client)
 
@@ -1117,6 +1169,24 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None, smt
             message,
         )
 
+        esc_channel = str(esc_cfg.get("escalation_channel") or "").strip().lower()
+        po_ch1_enabled = (esc_channel == "pushover") and bool(esc_cfg.get("pushover_channel1_normal", False))
+        pushover_normal_sent = False
+        if po_ch1_enabled:
+            po_app = str(esc_secrets.get("pushover_app_token") or os.environ.get("PUSHOVER_APP_TOKEN", "")).strip()
+            po_user = str(esc_secrets.get("pushover_user_key") or os.environ.get("PUSHOVER_USER_KEY", "")).strip()
+            pushover_normal_sent = _send_pushover_normal_alert(
+                req_fn,
+                po_app,
+                po_user,
+                room_name,
+                verdict["reason"],
+                verdict["confidence"],
+                wait_seconds,
+                ack_url,
+                event_frames,
+            )
+
         smtp_cfg = _resolve_smtp_settings(esc_cfg, esc_secrets)
         smtp_sent = False
         email_subject = f"Fall Alert: {room_name}"
@@ -1179,7 +1249,9 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None, smt
                     type(exc).__name__,
                 )
 
-        if not smtp_sent and alert_topic_arn:
+        # If Channel 1 is explicitly Telegram and Telegram succeeded, skip redundant SNS; otherwise fall back to SNS
+        skip_sns = smtp_sent or (init_channel == "telegram" and telegram_sent)
+        if not skip_sns and alert_topic_arn:
             sns_client.publish(
                 TopicArn=alert_topic_arn,
                 Subject=email_subject,
@@ -1207,6 +1279,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None, smt
             "telegram_sent": telegram_sent,
             "webhook_sent": webhook_sent,
             "smtp_sent": smtp_sent,
+            "pushover_normal_sent": pushover_normal_sent,
             "verdict": verdict,
             **ai_meta,
         }

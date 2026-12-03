@@ -645,7 +645,9 @@ def _deliver_email_with_fallback(
     esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""))
     smtp_sent = False
     host = str(esc_cfg.get("smtp_host") or "").strip()
-    if host and str(esc_cfg.get("email_provider") or "smtp").strip().lower() != "sns":
+    init_ch = str(esc_cfg.get("initial_channel") or "").strip().lower()
+    use_smtp = bool(host) and (init_ch == "smtp" if init_ch else str(esc_cfg.get("email_provider") or "smtp").strip().lower() != "sns")
+    if use_smtp:
         username = str(esc_cfg.get("smtp_username") or "").strip()
         password = str(esc_secrets.get("smtp_password") or "").strip()
         raw_to = str(esc_cfg.get("smtp_to_emails") or "").strip() or os.environ.get("ALERT_EMAIL", "").strip()
