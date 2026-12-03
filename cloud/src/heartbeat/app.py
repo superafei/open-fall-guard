@@ -1,10 +1,16 @@
 import base64
 from datetime import datetime, timezone
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
 import hmac
+import html
 import json
 import logging
 import os
 import re
+import smtplib
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +41,120 @@ DEFAULT_RECOVERY_TEMPLATE = (
     "Your home box for {room_name} ({device_id}) is back online and sending heartbeats normally.\n"
     "{disclaimer}\n"
 )
+
+DEFAULT_OFFLINE_HTML_TEMPLATE = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#d97706;padding:18px 24px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;font-weight:700;">OpenFallGuard Offline Notice</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px;">Home Box Offline: {room_name}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 24px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 12px 0;">Your home box for <strong>{room_name}</strong> ({device_id}) has not checked in for <strong>{silent_minutes} minutes</strong> (threshold: {timeout_minutes} minutes).</p>
+              <p style="margin:0 0 12px 0;color:#475569;">Please check the home box power, internet connection, or running service.</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+DEFAULT_RECOVERY_HTML_TEMPLATE = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#15803d;padding:18px 24px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;font-weight:700;">OpenFallGuard Recovery</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px;">Home Box Back Online: {room_name}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 24px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 12px 0;">Your home box for <strong>{room_name}</strong> ({device_id}) is back online and sending heartbeats normally.</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+DEFAULT_WEEKLY_DIGEST_HTML_TEMPLATE = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:620px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:{header_bg};padding:20px 24px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;font-weight:700;">OpenFallGuard Weekly Health Digest</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px;">{period_label}</div>
+              <div style="font-size:12px;opacity:0.9;margin-top:4px;">Generated: {generated_at}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 24px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:18px;">
+                <tr>
+                  <td width="25%" style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;text-align:center;">
+                    <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Online</div>
+                    <div style="font-size:18px;font-weight:700;color:#0f766e;margin-top:2px;">{online_devices}/{total_devices}</div>
+                  </td>
+                  <td width="25%" style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;text-align:center;">
+                    <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Screened</div>
+                    <div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:2px;">{total_screened}</div>
+                  </td>
+                  <td width="25%" style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;text-align:center;">
+                    <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Filtered FP</div>
+                    <div style="font-size:18px;font-weight:700;color:#334155;margin-top:2px;">{total_false_positives}</div>
+                  </td>
+                  <td width="25%" style="padding:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;text-align:center;">
+                    <div style="font-size:11px;color:#64748b;text-transform:uppercase;">Alerts</div>
+                    <div style="font-size:18px;font-weight:700;color:#b91c1c;margin-top:2px;">{total_confirmed_falls}</div>
+                  </td>
+                </tr>
+              </table>
+              <h3 style="margin:0 0 8px 0;font-size:15px;color:#0f172a;">Monitored Rooms</h3>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="8" style="border-collapse:collapse;font-size:13px;border:1px solid #e2e8f0;margin-bottom:18px;">
+                <tr style="background:#f8fafc;color:#475569;text-align:left;">
+                  <th style="border-bottom:1px solid #e2e8f0;">Room</th>
+                  <th style="border-bottom:1px solid #e2e8f0;">Status</th>
+                  <th style="border-bottom:1px solid #e2e8f0;">Screened / FP / Alerts / Offline</th>
+                </tr>
+                {device_rows_html}
+              </table>
+              {service_health_html}
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;line-height:1.5;">
+                {disclaimer}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
 
 WEEKLY_DIGEST_TEMPLATES = {
     "concise": (
@@ -476,12 +596,95 @@ def _scan_all_devices(table) -> list:
     return items
 
 
+def _default_smtp_send(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    from_email: str,
+    to_emails: list,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    timeout: float = 12.0,
+) -> None:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = formataddr(("OpenFallGuard", from_email))
+    msg["To"] = ", ".join(to_emails)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=from_email.split("@", 1)[-1] if "@" in from_email else None)
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    context = ssl.create_default_context()
+    if int(port) == 465:
+        with smtplib.SMTP_SSL(host, int(port), timeout=timeout, context=context) as server:
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, msg.as_string())
+    else:
+        with smtplib.SMTP(host, int(port), timeout=timeout) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, msg.as_string())
+
+
+def _deliver_email_with_fallback(
+    ssm_client,
+    sns_client,
+    alert_topic_arn: str,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    smtp_send=None,
+) -> bool:
+    """Try SMTP rich HTML if enabled in SSM; automatically fall back to SNS on error or when disabled."""
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
+    esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""))
+    smtp_sent = False
+    host = str(esc_cfg.get("smtp_host") or "").strip()
+    if host and str(esc_cfg.get("email_provider") or "smtp").strip().lower() != "sns":
+        username = str(esc_cfg.get("smtp_username") or "").strip()
+        password = str(esc_secrets.get("smtp_password") or "").strip()
+        raw_to = str(esc_cfg.get("smtp_to_emails") or "").strip() or os.environ.get("ALERT_EMAIL", "").strip()
+        to_emails = [p.strip() for p in re.split(r"[,;\n]+", raw_to) if p.strip()]
+        if host and username and password and to_emails:
+            try:
+                port = int(esc_cfg.get("smtp_port") or 465)
+            except (TypeError, ValueError):
+                port = 465
+            from_email = str(esc_cfg.get("smtp_from_email") or "").strip() or username
+            sender_fn = smtp_send or _default_smtp_send
+            try:
+                sender_fn(
+                    host=host,
+                    port=port,
+                    username=username,
+                    password=password,
+                    from_email=from_email,
+                    to_emails=to_emails,
+                    subject=subject,
+                    text_body=text_body,
+                    html_body=html_body,
+                )
+                smtp_sent = True
+                logger.info("SMTP rich HTML email sent subject_len=%d", len(subject))
+            except Exception as exc:
+                logger.warning("SMTP email failed error=%s; falling back to SNS", type(exc).__name__)
+    if not smtp_sent and alert_topic_arn:
+        sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=text_body)
+    return smtp_sent
+
+
 def handle_heartbeat_ping(
     device_id: str,
     provided_key: str,
     clients=None,
     http_request=None,
     now: int = None,
+    smtp_send=None,
 ) -> dict:
     dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
@@ -518,9 +721,16 @@ def handle_heartbeat_ping(
         message = template.format_map(
             _SafeFormatDict(room_name=room_name, device_id=device_id, disclaimer=DISCLAIMER)
         )
+        html_tpl = _load_template(s3_client, bucket, "emails/recovery_alert.html", DEFAULT_RECOVERY_HTML_TEMPLATE)
+        html_body = html_tpl.format_map(
+            _SafeFormatDict(
+                room_name=html.escape(room_name),
+                device_id=html.escape(device_id),
+                disclaimer=html.escape(DISCLAIMER),
+            )
+        )
         subject = f"Home Box Back Online: {room_name}"
-        if alert_topic_arn:
-            sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+        _deliver_email_with_fallback(ssm_client, sns_client, alert_topic_arn, subject, message, html_body, smtp_send=smtp_send)
         _notify_chat_channels(req_fn, "home_box_recovery", subject, message, ssm_client=ssm_client)
 
     return _json_response(
@@ -534,7 +744,7 @@ def handle_heartbeat_ping(
     )
 
 
-def check_offline_devices(clients=None, http_request=None, now: int = None) -> dict:
+def check_offline_devices(clients=None, http_request=None, now: int = None, smtp_send=None) -> dict:
     dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
 
@@ -582,8 +792,17 @@ def check_offline_devices(clients=None, http_request=None, now: int = None) -> d
                 )
             )
             subject = f"Home Box Offline: {room_name}"
-            if alert_topic_arn:
-                sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+            offline_html_tpl = _load_template(s3_client, bucket, "emails/offline_alert.html", DEFAULT_OFFLINE_HTML_TEMPLATE)
+            html_body = offline_html_tpl.format_map(
+                _SafeFormatDict(
+                    room_name=html.escape(room_name),
+                    device_id=html.escape(device_id),
+                    silent_minutes=silent_minutes,
+                    timeout_minutes=timeout_minutes,
+                    disclaimer=html.escape(DISCLAIMER),
+                )
+            )
+            _deliver_email_with_fallback(ssm_client, sns_client, alert_topic_arn, subject, message, html_body, smtp_send=smtp_send)
             _notify_chat_channels(req_fn, "home_box_offline", subject, message, ssm_client=ssm_client)
             table.update_item(
                 Key={"device_id": device_id},
@@ -604,6 +823,7 @@ def send_weekly_digest(
     http_request=None,
     http_get=None,
     now: int = None,
+    smtp_send=None,
 ) -> dict:
     dynamodb_resource, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
@@ -644,6 +864,7 @@ def send_weekly_digest(
     total_confirmed_falls = 0
     total_offline_events = 0
     device_lines = []
+    device_rows_html = []
 
     for item in items:
         device_id = str(item.get("device_id", "unknown-device"))
@@ -661,21 +882,34 @@ def send_weekly_digest(
 
         if last_hb is None:
             status_label = "No heartbeat enabled"
+            status_color = "#475569"
             online_devices += 1
         elif (ts - int(last_hb)) <= timeout_seconds and not item.get("offline_alert_sent", False):
             status_label = "Online"
+            status_color = "#15803d"
             online_devices += 1
         else:
             status_label = "Offline"
+            status_color = "#b91c1c"
             offline_devices += 1
 
         device_lines.append(
             f"- {room_name} ({device_id}): {status_label} | "
             f"screened {screened} / filtered {false_positives} / confirmed {confirmed} / offline {offline_cnt}"
         )
+        device_rows_html.append(
+            "<tr>"
+            f"<td style='border-bottom:1px solid #e2e8f0;'><strong>{html.escape(room_name)}</strong> <span style='color:#64748b;'>({html.escape(device_id)})</span></td>"
+            f"<td style='border-bottom:1px solid #e2e8f0;color:{status_color};font-weight:600;'>{html.escape(status_label)}</td>"
+            f"<td style='border-bottom:1px solid #e2e8f0;'>{screened} / {false_positives} / {confirmed} / {offline_cnt}</td>"
+            "</tr>"
+        )
 
     if not device_lines:
         device_lines.append("- No devices recorded yet (devices appear automatically after uploading or sending a heartbeat)")
+        device_rows_html.append(
+            "<tr><td colspan='3' style='color:#64748b;'>No devices recorded yet (devices appear automatically after uploading or sending a heartbeat)</td></tr>"
+        )
 
     end_dt = datetime.fromtimestamp(ts, tz=timezone.utc)
     start_dt = datetime.fromtimestamp(ts - 7 * 86400, tz=timezone.utc)
@@ -703,18 +937,60 @@ def send_weekly_digest(
 
     service_checks = _run_service_health_checks(ssm_client, get_fn, req_fn)
     has_service_alert = any(level in ("warn", "error") for level, _ in service_checks)
+    service_health_html = ""
     if service_checks:
         health_block = "[Service Health & Billing Check]\n" + "\n".join(f"- {line}" for _, line in service_checks)
         if DISCLAIMER in message:
             message = message.replace(DISCLAIMER, f"{health_block}\n\n{DISCLAIMER}", 1)
         else:
             message = f"{message.rstrip()}\n\n{health_block}\n"
+        check_rows = []
+        for level, line in service_checks:
+            if level == "ok":
+                bg, fg, bdr = "#f0fdf4", "#166534", "#bbf7d0"
+            elif level == "warn":
+                bg, fg, bdr = "#fffbeb", "#92400e", "#fde68a"
+            else:
+                bg, fg, bdr = "#fef2f2", "#991b1b", "#fecaca"
+            check_rows.append(
+                f"<div style='padding:8px 12px;margin-bottom:6px;border-radius:6px;background:{bg};"
+                f"border:1px solid {bdr};color:{fg};font-size:13px;'>{html.escape(line)}</div>"
+            )
+        service_health_html = (
+            "<h3 style='margin:0 0 8px 0;font-size:15px;color:#0f172a;'>Service Health &amp; Billing Check</h3>"
+            + "".join(check_rows)
+        )
+
+    digest_html_tpl = _load_template(
+        s3_client,
+        bucket,
+        "emails/weekly_digest.html",
+        DEFAULT_WEEKLY_DIGEST_HTML_TEMPLATE,
+    )
+    html_body = digest_html_tpl.format_map(
+        _SafeFormatDict(
+            header_bg="#b45309" if has_service_alert else "#0f766e",
+            period_label=html.escape(period_label),
+            generated_at=html.escape(generated_at),
+            total_devices=total_devices,
+            online_devices=online_devices,
+            offline_devices=offline_devices,
+            total_screened=total_screened,
+            total_false_positives=total_false_positives,
+            total_confirmed_falls=total_confirmed_falls,
+            total_offline_events=total_offline_events,
+            device_rows_html="".join(device_rows_html),
+            service_health_html=service_health_html,
+            disclaimer=html.escape(DISCLAIMER),
+        )
+    )
 
     subject = f"OpenFallGuard Weekly Health Digest ({period_label})"
     if has_service_alert:
         subject = f"[ACTION NEEDED] {subject}"
-    if alert_topic_arn:
-        sns_client.publish(TopicArn=alert_topic_arn, Subject=subject, Message=message)
+    smtp_sent = _deliver_email_with_fallback(
+        ssm_client, sns_client, alert_topic_arn, subject, message, html_body, smtp_send=smtp_send
+    )
     chat_result = _notify_chat_channels(req_fn, "weekly_digest", subject, message, ssm_client=ssm_client)
 
     # Reset weekly counters cleanly for the next 7-day window
@@ -744,6 +1020,7 @@ def send_weekly_digest(
         "template": selected,
         "devices": total_devices,
         "message": message,
+        "smtp_sent": smtp_sent,
         "service_health": [{"level": lvl, "detail": txt} for lvl, txt in service_checks],
         "has_service_alert": has_service_alert,
         **chat_result,

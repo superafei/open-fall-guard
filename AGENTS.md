@@ -141,6 +141,7 @@ Implemented milestones:
 - [x] **User-managed `artifacts/` directory** (alert/digest templates + AI reference images auto-loaded on every AI verification call) & streamlined `samconfig.toml.example` / `.env.example`.
 - [x] **Equal-peer AI Provider Layer (`openai` standard API + `bedrock`) with optional backup failover**, protected `/admin/ai` Web UI (no hardcoded model/URL defaults), & **$0/month AWS SSM Parameter Store `SecureString`** key storage.
 - [x] **Dynamic SSM-backed Escalation & Notification Settings** in `/admin/ai` (wait timers, E.164 phone numbers, Twilio/AWS Voice, Pushover, Telegram, Webhook, Weekly Digest template) loaded live by all operational Lambdas with 60s TTL cache.
+- [x] **Rich HTML email via SMTP with automatic AWS SNS fallback** (`artifacts/templates/emails/*.html`, inline CID snapshot embedding, built-in SMTP test button) & **stage-based `/admin/ai` UI** (Stage 1 Instant Alert vs. Stage 2 mutually exclusive 2-minute escalation).
 
 Potential future enhancements (To-Do):
 1. Evaluate **Amazon Nova 2 Lite** (`global.amazon.nova-2-lite-v1:0`) accuracy/latency in real home environment (`verify/app.py` already safely skips `reasoningContent` blocks; optionally expose `BedrockReasoningEffort` if needed).
@@ -148,3 +149,6 @@ Potential future enhancements (To-Do):
 3. Local **ROI ignore zones** (mask out bed/sofa polygons) and optional **YOLO-Pose** pre-filter.
 4. **Multi-camera support** inside one Docker container (`CAMERAS` config list) + `--self-test` startup check.
 5. Plain-language step-by-step setup guide for signing up & configuring **Twilio Voice** (Canadian/North American caller numbers, trial vs. paid upgrade, Account SID/Auth Token), **Pushover Emergency**, and **AWS End User Messaging Voice** (plus Telegram Bot / Webhook) for non-expert families.
+6. **Email UX & future Amazon SES compliance**:
+   - Add an explicit **"Do not reply to this email"** notice to both **SMTP** and **AWS SNS** email templates (preventing confused replies, especially when users send via their own SMTP mailbox).
+   - When adding **Amazon SES** support later, include a **real, working unsubscribe link** in every SES template with clear per-category separation (e.g., **OpenFallGuard Fall Alerts** vs. **Weekly Health Digest** vs. other newsletters/updates) so unsubscribing from digests never disables emergency fall alerts.

@@ -1,8 +1,14 @@
 import base64
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
+import html
 import json
 import logging
 import os
 import re
+import smtplib
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -35,6 +41,39 @@ DEFAULT_FALLBACK_TEMPLATE = (
     "to enable phone calls or silent-mode-bypassing push alerts.)\n"
     "{disclaimer}\n"
 )
+
+DEFAULT_FALLBACK_HTML_TEMPLATE = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:580px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#991b1b;padding:18px 24px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;font-weight:700;">Escalated Fall Alert</div>
+              <div style="font-size:20px;font-weight:700;margin-top:4px;">Unacknowledged Fall: {room_name}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 24px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 12px 0;"><strong>{stage_note}</strong></p>
+              <p style="margin:0 0 12px 0;padding:12px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;color:#7f1d1d;">
+                <strong>Room:</strong> {room_name}<br/>
+                <strong>Observation:</strong> {reason}
+              </p>
+              {ack_button_html}
+              <p style="font-size:13px;color:#475569;margin:12px 0 0 0;">Please check on your family member immediately.</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
 
 
 class _SafeFormatDict(dict):
@@ -299,7 +338,42 @@ def _voice_driver_ready(voice_provider: str, orig_phone: str, twilio_sid: str, t
     return False
 
 
-def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http_post=None) -> dict:
+def _default_smtp_send(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    from_email: str,
+    to_emails: list,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    timeout: float = 12.0,
+) -> None:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = formataddr(("OpenFallGuard", from_email))
+    msg["To"] = ", ".join(to_emails)
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=from_email.split("@", 1)[-1] if "@" in from_email else None)
+    msg.attach(MIMEText(text_body, "plain", "utf-8"))
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    context = ssl.create_default_context()
+    if int(port) == 465:
+        with smtplib.SMTP_SSL(host, int(port), timeout=timeout, context=context) as server:
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, msg.as_string())
+    else:
+        with smtplib.SMTP(host, int(port), timeout=timeout) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, msg.as_string())
+
+
+def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http_post=None, smtp_send=None) -> dict:
     dynamodb_resource, voice_client, sns_client, s3_client, ssm_client = _unpack_clients(clients)
     post_fn = http_post or _default_http_post
 
@@ -313,16 +387,24 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
     bucket = os.environ.get("EVENTS_BUCKET", "").strip()
     alert_topic_arn = os.environ.get("ALERT_TOPIC_ARN", "")
     ack_api_base = os.environ.get("ACK_API_BASE_URL", "").rstrip("/")
-    voice_provider = _pick_cfg(esc_cfg, "voice_provider", "VOICE_PROVIDER", "aws").lower() or "none"
+    esc_channel = str(esc_cfg.get("escalation_channel") or "").strip().lower()
+    if esc_channel in {"none", "twilio", "aws", "pushover"}:
+        voice_provider = esc_channel if esc_channel in {"twilio", "aws"} else "none"
+        allow_pushover = esc_channel == "pushover"
+    else:
+        voice_provider = _pick_cfg(esc_cfg, "voice_provider", "VOICE_PROVIDER", "aws").lower() or "none"
+        allow_pushover = True
     primary_phone = _pick_cfg(esc_cfg, "emergency_phone_number", "EMERGENCY_PHONE_NUMBER")
     backup_phone = _pick_cfg(esc_cfg, "backup_emergency_phone_number", "BACKUP_EMERGENCY_PHONE_NUMBER")
     orig_phone = _pick_cfg(esc_cfg, "voice_origination_number", "VOICE_ORIGINATION_NUMBER")
     twilio_sid = _pick_secret(esc_secrets, "twilio_account_sid", "TWILIO_ACCOUNT_SID")
     twilio_token = _pick_secret(esc_secrets, "twilio_auth_token", "TWILIO_AUTH_TOKEN")
     twilio_from = _pick_cfg(esc_cfg, "twilio_from_number", "TWILIO_FROM_NUMBER")
-    pushover_app_token = _pick_secret(esc_secrets, "pushover_app_token", "PUSHOVER_APP_TOKEN")
-    pushover_user_key = _pick_secret(esc_secrets, "pushover_user_key", "PUSHOVER_USER_KEY")
-    pushover_backup_user_key = _pick_secret(esc_secrets, "pushover_backup_user_key", "PUSHOVER_BACKUP_USER_KEY")
+    pushover_app_token = _pick_secret(esc_secrets, "pushover_app_token", "PUSHOVER_APP_TOKEN") if allow_pushover else ""
+    pushover_user_key = _pick_secret(esc_secrets, "pushover_user_key", "PUSHOVER_USER_KEY") if allow_pushover else ""
+    pushover_backup_user_key = (
+        _pick_secret(esc_secrets, "pushover_backup_user_key", "PUSHOVER_BACKUP_USER_KEY") if allow_pushover else ""
+    )
     pushover_retry = int(os.environ.get("PUSHOVER_RETRY_SECONDS", "60"))
     pushover_expire = int(os.environ.get("PUSHOVER_EXPIRE_SECONDS", "600"))
 
@@ -448,38 +530,98 @@ def check_and_escalate(event_id: str, stage: str = "primary", clients=None, http
         }
 
     # Fallback if no voice/Pushover channel was configured or all failed
-    if alert_topic_arn:
-        subject_prefix = "URGENT BACKUP FALL ALERT" if is_backup else "URGENT UNACKNOWLEDGED FALL ALERT"
-        stage_note = (
-            "Backup escalation fired because no acknowledgement was received after primary escalation."
-            if is_backup
-            else "No human acknowledgement was received before escalation."
+    subject_prefix = "URGENT BACKUP FALL ALERT" if is_backup else "URGENT UNACKNOWLEDGED FALL ALERT"
+    stage_note = (
+        "Backup escalation fired because no acknowledgement was received after primary escalation."
+        if is_backup
+        else "No human acknowledgement was received before escalation."
+    )
+    fallback_template = _load_template(
+        s3_client,
+        bucket,
+        "alerts/escalation_fallback.txt",
+        DEFAULT_FALLBACK_TEMPLATE,
+    )
+    message = fallback_template.format_map(
+        _SafeFormatDict(
+            stage_note=stage_note,
+            room_name=room_name,
+            reason=reason,
+            disclaimer=DISCLAIMER,
         )
-        fallback_template = _load_template(
-            s3_client,
-            bucket,
-            "alerts/escalation_fallback.txt",
-            DEFAULT_FALLBACK_TEMPLATE,
-        )
-        message = fallback_template.format_map(
-            _SafeFormatDict(
-                stage_note=stage_note,
-                room_name=room_name,
-                reason=reason,
-                disclaimer=DISCLAIMER,
+    )
+    subject = f"{subject_prefix}: {room_name}"
+
+    smtp_sent = False
+    smtp_host = str(esc_cfg.get("smtp_host") or "").strip()
+    if smtp_host and str(esc_cfg.get("email_provider") or "smtp").strip().lower() != "sns":
+        smtp_user = str(esc_cfg.get("smtp_username") or "").strip()
+        smtp_pw = str(esc_secrets.get("smtp_password") or "").strip()
+        raw_to = str(esc_cfg.get("smtp_to_emails") or "").strip() or os.environ.get("ALERT_EMAIL", "").strip()
+        smtp_to = [p.strip() for p in re.split(r"[,;\n]+", raw_to) if p.strip()]
+        if smtp_host and smtp_user and smtp_pw and smtp_to:
+            try:
+                smtp_port = int(esc_cfg.get("smtp_port") or 465)
+            except (TypeError, ValueError):
+                smtp_port = 465
+            smtp_from = str(esc_cfg.get("smtp_from_email") or "").strip() or smtp_user
+            ack_btn = (
+                f"<table role='presentation' width='100%' cellspacing='0' cellpadding='0' style='margin:14px 0;'><tr><td align='center'>"
+                f"<a href='{html.escape(ack_url)}' style='display:inline-block;background-color:#1d4ed8;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:12px 24px;border-radius:8px;'>Open Confirmation Page</a>"
+                f"</td></tr></table>"
+                if ack_url
+                else ""
             )
-        )
+            html_tpl = _load_template(
+                s3_client,
+                bucket,
+                "emails/escalation_fallback.html",
+                DEFAULT_FALLBACK_HTML_TEMPLATE,
+            )
+            html_body = html_tpl.format_map(
+                _SafeFormatDict(
+                    stage_note=html.escape(stage_note),
+                    room_name=html.escape(room_name),
+                    reason=html.escape(reason),
+                    ack_button_html=ack_btn,
+                    disclaimer=html.escape(DISCLAIMER),
+                )
+            )
+            try:
+                (smtp_send or _default_smtp_send)(
+                    host=smtp_host,
+                    port=smtp_port,
+                    username=smtp_user,
+                    password=smtp_pw,
+                    from_email=smtp_from,
+                    to_emails=smtp_to,
+                    subject=subject,
+                    text_body=message,
+                    html_body=html_body,
+                )
+                smtp_sent = True
+                logger.info("Escalation fallback SMTP rich email sent event_id=%s stage=%s", event_id, normalized_stage)
+            except Exception as exc:
+                logger.warning(
+                    "Escalation fallback SMTP failed event_id=%s stage=%s error=%s; falling back to SNS",
+                    event_id,
+                    normalized_stage,
+                    type(exc).__name__,
+                )
+
+    if not smtp_sent and alert_topic_arn:
         sns_client.publish(
             TopicArn=alert_topic_arn,
-            Subject=f"{subject_prefix}: {room_name}",
+            Subject=subject,
             Message=message,
         )
-    logger.info("Escalation fallback SNS published event_id=%s stage=%s", event_id, normalized_stage)
+        logger.info("Escalation fallback SNS published event_id=%s stage=%s", event_id, normalized_stage)
     return {
         "action": "backup_escalated_via_sns_fallback" if is_backup else "escalated_via_sns_fallback",
         "event_id": event_id,
         "stage": normalized_stage,
-        "channels": ["sns_fallback"],
+        "channels": ["smtp_fallback"] if smtp_sent else ["sns_fallback"],
+        "smtp_sent": smtp_sent,
         "should_continue_to_backup": (not is_backup) and has_backup,
     }
 

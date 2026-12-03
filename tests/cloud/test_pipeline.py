@@ -822,6 +822,11 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             ("artifacts/templates/weekly_digest/concise.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["concise"]),
             ("artifacts/templates/weekly_digest/warm_family.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["warm_family"]),
             ("artifacts/templates/weekly_digest/detailed_metrics.txt", heartbeat_app.WEEKLY_DIGEST_TEMPLATES["detailed_metrics"]),
+            ("artifacts/templates/emails/fall_alert.html", verify_app.DEFAULT_FALL_ALERT_HTML_TEMPLATE),
+            ("artifacts/templates/emails/weekly_digest.html", heartbeat_app.DEFAULT_WEEKLY_DIGEST_HTML_TEMPLATE),
+            ("artifacts/templates/emails/offline_alert.html", heartbeat_app.DEFAULT_OFFLINE_HTML_TEMPLATE),
+            ("artifacts/templates/emails/recovery_alert.html", heartbeat_app.DEFAULT_RECOVERY_HTML_TEMPLATE),
+            ("artifacts/templates/emails/escalation_fallback.html", escalate_app.DEFAULT_FALLBACK_HTML_TEMPLATE),
         ]
         for rel_path, builtin_text in pairs:
             file_text = (ROOT / rel_path).read_text(encoding="utf-8").strip()
@@ -1699,6 +1704,340 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
             "TG_BOT_NEVER_ECHO",
         ):
             self.assertNotIn(secret, msg)
+
+    def test_smtp_config_ui_save_and_test_email_button(self):
+        import urllib.parse
+
+        os.environ["ADMIN_PASSWORD"] = "family-secret-pass"
+        os.environ["AI_CONFIG_SSM_PARAM"] = "/openfallguard/ai-config"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+
+        resp_login = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=family-secret-pass",
+            },
+            now=1000,
+        )
+        cookie_pair = resp_login["cookies"][0].split(";", 1)[0]
+
+        ssm_store = {}
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: (
+            {"Parameter": {"Value": ssm_store[Name]["Value"]}}
+            if Name in ssm_store
+            else (_ for _ in ()).throw(KeyError(Name))
+        )
+        ssm.put_parameter.side_effect = lambda Name, Value, Type="String", Overwrite=True: ssm_store.__setitem__(
+            Name, {"Value": Value, "Type": Type}
+        )
+
+        # 1. Missing SMTP auth code rejected when email_provider=smtp
+        bad_smtp = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "120",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "none",
+                "email_provider": "smtp",
+                "smtp_host": "smtp.163.com",
+                "smtp_port": "465",
+                "smtp_username": "sender@163.com",
+                "smtp_to_emails": "family@outlook.com",
+            }
+        )
+        resp_bad = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": bad_smtp,
+            },
+            ssm_client=ssm,
+            now=1010,
+        )
+        self.assertEqual(resp_bad["statusCode"], 400)
+        self.assertIn("SMTP Password", resp_bad["body"])
+
+        # 2. Valid 163 SMTP config saves encrypted SecureString and never echoes auth code
+        valid_smtp = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "escalation_wait_seconds": "120",
+                "backup_escalation_wait_seconds": "120",
+                "voice_provider": "none",
+                "email_provider": "smtp",
+                "smtp_host": "smtp.163.com",
+                "smtp_port": "465",
+                "smtp_username": "sender@163.com",
+                "smtp_from_email": "",
+                "smtp_password": "AUTH_CODE_163_NEVER_ECHO",
+                "smtp_to_emails": "family1@outlook.com, family2@gmail.com",
+                "smtp_inline_photos": "1",
+                "weekly_digest_template": "concise",
+            }
+        )
+        resp_ok = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": valid_smtp,
+            },
+            ssm_client=ssm,
+            now=1020,
+        )
+        self.assertEqual(resp_ok["statusCode"], 200)
+        self.assertNotIn("AUTH_CODE_163_NEVER_ECHO", resp_ok["body"])
+        saved_sec = json.loads(ssm_store["/openfallguard/escalation-secrets"]["Value"])
+        self.assertEqual(saved_sec["smtp_password"], "AUTH_CODE_163_NEVER_ECHO")
+
+        # 3. Clicking "Send Test Rich HTML Email" uses saved SSM settings
+        sent_calls = []
+
+        def fake_smtp(**kwargs):
+            sent_calls.append(kwargs)
+
+        resp_test = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": "form_section=smtp_test",
+            },
+            ssm_client=ssm,
+            now=1030,
+            smtp_send=fake_smtp,
+        )
+        self.assertEqual(resp_test["statusCode"], 200)
+        self.assertEqual(len(sent_calls), 1)
+        self.assertEqual(sent_calls[0]["host"], "smtp.163.com")
+        self.assertEqual(sent_calls[0]["port"], 465)
+        self.assertEqual(sent_calls[0]["from_email"], "sender@163.com")
+        self.assertEqual(sent_calls[0]["to_emails"], ["family1@outlook.com", "family2@gmail.com"])
+        self.assertIn("SMTP Rich HTML Email Connected", sent_calls[0]["html_body"])
+
+    def test_smtp_rich_html_delivery_inline_photos_and_sns_fallback(self):
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        os.environ["VOICE_PROVIDER"] = "none"
+        os.environ["EMERGENCY_PHONE_NUMBER"] = ""
+
+        ssm_values = {
+            "/openfallguard/escalation-config": json.dumps(
+                {
+                    "escalation_wait_seconds": 60,
+                    "backup_escalation_wait_seconds": 120,
+                    "voice_provider": "none",
+                    "email_provider": "smtp",
+                    "smtp_host": "smtp.163.com",
+                    "smtp_port": 465,
+                    "smtp_username": "sender@163.com",
+                    "smtp_from_email": "",
+                    "smtp_to_emails": "you@outlook.com",
+                    "smtp_inline_photos": True,
+                    "weekly_digest_template": "concise",
+                }
+            ),
+            "/openfallguard/escalation-secrets": json.dumps(
+                {"smtp_password": "SECRET_163_AUTH_CODE"}
+            ),
+        }
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: {
+            "Parameter": {"Value": ssm_values[Name]}
+        }
+
+        # 1. VerifyFunction sends rich HTML + inline CID photo via SMTP and skips duplicate SNS
+        s3 = MagicMock()
+        s3.get_object.side_effect = lambda Bucket, Key: (
+            {"Body": io.BytesIO(b"fake-jpg-bytes")}
+            if Key.startswith("events/")
+            else (_ for _ in ()).throw(KeyError(Key))
+        )
+        s3.list_objects_v2.return_value = {"Contents": []}
+        ddb = MagicMock()
+        ddb.Table.return_value.get_item.return_value = {"Item": {"device_id": "lr-1", "room_name": "Living Room"}}
+        bedrock = MagicMock()
+        bedrock.converse.return_value = {
+            "output": {"message": {"content": [{"text": json.dumps({"reason": "Person on floor", "is_fall": True, "confidence": 0.94})}]}}
+        }
+        sns = MagicMock()
+        sfn = MagicMock()
+        smtp_sent_calls = []
+
+        res = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1700.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            smtp_send=lambda **kw: smtp_sent_calls.append(kw),
+        )
+        self.assertTrue(res["smtp_sent"])
+        self.assertEqual(len(smtp_sent_calls), 1)
+        self.assertEqual(len(smtp_sent_calls[0]["inline_images"]), 1)
+        self.assertIn("cid:frame1", smtp_sent_calls[0]["html_body"])
+        self.assertIn("Open Confirmation Page", smtp_sent_calls[0]["html_body"])
+        sns.publish.assert_not_called()
+
+        # 2. If SMTP fails, VerifyFunction automatically falls back to AWS SNS
+        def failing_smtp(**kw):
+            raise RuntimeError("SMTP connection refused")
+
+        res_fb = verify_app.process_s3_event(
+            "my-bucket",
+            "events/lr-1/1701.jpg",
+            clients=(s3, ddb, bedrock, sns, sfn, ssm),
+            smtp_send=failing_smtp,
+        )
+        self.assertFalse(res_fb["smtp_sent"])
+        sns.publish.assert_called_once()
+
+        # 3. HeartbeatFunction sends rich HTML weekly digest via SMTP
+        hb_ddb = MagicMock()
+        hb_ddb.Table.return_value.scan.return_value = {"Items": []}
+        hb_sns = MagicMock()
+        hb_smtp_calls = []
+        hb_res = heartbeat_app.send_weekly_digest(
+            clients=(hb_ddb, hb_sns, s3, ssm),
+            smtp_send=lambda **kw: hb_smtp_calls.append(kw),
+            now=1700000000,
+        )
+        self.assertTrue(hb_res["smtp_sent"])
+        self.assertEqual(len(hb_smtp_calls), 1)
+        self.assertIn("OpenFallGuard Weekly Health Digest", hb_smtp_calls[0]["html_body"])
+        hb_sns.publish.assert_not_called()
+
+        # 4. EscalateFunction fallback sends rich HTML via SMTP when voice/Pushover disabled
+        esc_ddb = MagicMock()
+        esc_ddb.Table.return_value.get_item.return_value = {
+            "Item": {"event_id": "evt-smtp-esc", "status": "PENDING", "room_name": "Living Room", "reason": "On floor", "ack_token": "tok"}
+        }
+        esc_sns = MagicMock()
+        esc_smtp_calls = []
+        esc_res = escalate_app.check_and_escalate(
+            "evt-smtp-esc",
+            stage="primary",
+            clients=(esc_ddb, MagicMock(), esc_sns, s3, ssm),
+            smtp_send=lambda **kw: esc_smtp_calls.append(kw),
+        )
+        self.assertTrue(esc_res["smtp_sent"])
+        self.assertEqual(len(esc_smtp_calls), 1)
+        self.assertIn("Escalated Fall Alert", esc_smtp_calls[0]["html_body"])
+        esc_sns.publish.assert_not_called()
+
+    def test_staged_ui_exclusive_escalation_channel_and_alert_email_default(self):
+        import urllib.parse
+
+        os.environ["ADMIN_PASSWORD"] = "family-secret-pass"
+        os.environ["ALERT_EMAIL"] = "default-owner@outlook.com"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+
+        resp_login = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST"}},
+                "body": "password=family-secret-pass",
+            },
+            now=1000,
+        )
+        cookie_pair = resp_login["cookies"][0].split(";", 1)[0]
+
+        ssm_store = {}
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: (
+            {"Parameter": {"Value": ssm_store[Name]["Value"]}}
+            if Name in ssm_store
+            else (_ for _ in ()).throw(KeyError(Name))
+        )
+        ssm.put_parameter.side_effect = lambda Name, Value, Type="String", Overwrite=True: ssm_store.__setitem__(
+            Name, {"Value": Value, "Type": Type}
+        )
+
+        # 1. GET page shows Stage 1 / Stage 2, no wait-timer inputs, no email_provider dropdown
+        resp_get = config_app.handle_config_request(
+            {"rawPath": "/prod/admin/ai", "requestContext": {"http": {"method": "GET"}}, "cookies": [cookie_pair]},
+            ssm_client=ssm,
+            now=1005,
+        )
+        self.assertEqual(resp_get["statusCode"], 200)
+        self.assertIn("Stage 1", resp_get["body"])
+        self.assertIn("Stage 2", resp_get["body"])
+        self.assertNotIn("name='escalation_wait_seconds'", resp_get["body"])
+        self.assertNotIn("name='email_provider'", resp_get["body"])
+        self.assertNotIn("name='smtp_inline_photos'", resp_get["body"])
+        self.assertIn("default-owner@outlook.com", resp_get["body"])
+
+        # 2. Saving SMTP with blank smtp_to_emails succeeds using ALERT_EMAIL default, and Stage 2 = pushover
+        form_body = urllib.parse.urlencode(
+            {
+                "form_section": "escalation",
+                "smtp_host": "smtp.163.com",
+                "smtp_port": "465",
+                "smtp_username": "sender@163.com",
+                "smtp_password": "AUTH_CODE_SECRET",
+                "smtp_to_emails": "",
+                "smtp_inline_photos": "1",
+                "escalation_channel": "pushover",
+                "emergency_phone_number": "+14165550199",
+                "twilio_from_number": "+19025550100",
+                "twilio_account_sid": "ACtestaccountsid000001",
+                "twilio_auth_token": "TWILIO_TOK_SECRET",
+                "pushover_app_token": "PO_APP_TOK",
+                "pushover_user_key": "PO_USER_KEY",
+                "weekly_digest_template": "concise",
+            }
+        )
+        resp_save = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "requestContext": {"http": {"method": "POST"}},
+                "cookies": [cookie_pair],
+                "body": form_body,
+            },
+            ssm_client=ssm,
+            now=1010,
+        )
+        self.assertEqual(resp_save["statusCode"], 200)
+        saved_cfg = json.loads(ssm_store["/openfallguard/escalation-config"]["Value"])
+        self.assertEqual(saved_cfg["email_provider"], "smtp")
+        self.assertEqual(saved_cfg["escalation_channel"], "pushover")
+        self.assertEqual(saved_cfg["escalation_wait_seconds"], 120)
+
+        # 3. EscalateFunction respects exclusive escalation_channel="pushover" (does NOT place Twilio call!)
+        escalate_app._SSM_CACHE.clear()
+        esc_ddb = MagicMock()
+        esc_ddb.Table.return_value.get_item.return_value = {
+            "Item": {"event_id": "evt-excl", "status": "PENDING", "room_name": "Living Room", "reason": "On floor", "ack_token": "tok"}
+        }
+        posts = []
+        res_po = escalate_app.check_and_escalate(
+            "evt-excl",
+            stage="primary",
+            clients=(esc_ddb, MagicMock(), MagicMock(), MagicMock(), ssm),
+            http_post=lambda url, data, headers=None: (posts.append(url) or 200, "{}"),
+        )
+        self.assertEqual(res_po["action"], "pushover_emergency_sent")
+        self.assertTrue(all("api.pushover.net" in u for u in posts))
+        self.assertFalse(any("twilio.com" in u for u in posts))
+
+        # 4. Switching escalation_channel="twilio" fires ONLY Twilio (does NOT fire Pushover!)
+        saved_cfg["escalation_channel"] = "twilio"
+        saved_cfg["voice_provider"] = "twilio"
+        ssm_store["/openfallguard/escalation-config"]["Value"] = json.dumps(saved_cfg)
+        escalate_app._SSM_CACHE.clear()
+        posts2 = []
+        res_tw = escalate_app.check_and_escalate(
+            "evt-excl",
+            stage="primary",
+            clients=(esc_ddb, MagicMock(), MagicMock(), MagicMock(), ssm),
+            http_post=lambda url, data, headers=None: (posts2.append(url) or 200, "{}"),
+        )
+        self.assertEqual(res_tw["action"], "twilio_voice_call_placed")
+        self.assertTrue(all("twilio.com" in u for u in posts2))
+        self.assertFalse(any("api.pushover.net" in u for u in posts2))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,16 @@
 import base64
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
+import html
 import json
 import logging
 import os
 import re
 import secrets
+import smtplib
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -40,6 +47,54 @@ DEFAULT_FALL_ALERT_TEMPLATE = (
     "Note: Simply opening the link will NOT cancel the emergency alert.\n"
     "{disclaimer}\n"
 )
+
+DEFAULT_FALL_ALERT_HTML_TEMPLATE = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:20px 10px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+          <tr>
+            <td style="background-color:#dc2626;padding:20px 24px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.9;font-weight:700;">OpenFallGuard Emergency Alert</div>
+              <div style="font-size:22px;font-weight:700;margin-top:4px;">Possible Fall Detected: {room_name}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:22px 24px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#fef2f2;border:1px solid #fecaca;border-radius:8px;margin-bottom:18px;">
+                <tr>
+                  <td style="padding:14px 16px;font-size:14px;line-height:1.55;color:#7f1d1d;">
+                    <strong>AI Observation:</strong> {reason}<br/>
+                    <span style="font-size:13px;color:#991b1b;">Device: {device_id} &nbsp;|&nbsp; Confidence: {confidence_pct} &nbsp;|&nbsp; Frames Analyzed: {frames_analyzed}</span>
+                  </td>
+                </tr>
+              </table>
+              {inline_images_html}
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0 12px 0;">
+                <tr>
+                  <td align="center">
+                    <a href="{ack_url}" style="display:inline-block;background-color:#1d4ed8;color:#ffffff;text-decoration:none;font-size:16px;font-weight:700;padding:14px 28px;border-radius:8px;">Open Confirmation Page &amp; Cancel Call</a>
+                  </td>
+                </tr>
+              </table>
+              <p style="font-size:13px;color:#475569;line-height:1.5;margin:10px 0 0 0;text-align:center;">
+                Click the button above and confirm within <strong>{wait_seconds} seconds</strong> to cancel automated escalation.<br/>
+                Simply opening this email will <strong>not</strong> cancel the emergency call.
+              </p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;line-height:1.5;">
+                {disclaimer}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
 
 SYSTEM_PROMPT = (
     "You are a careful home safety vision verifier assisting with senior fall detection. "
@@ -829,9 +884,82 @@ def _send_webhook_fall_alert(
         return False
 
 
-def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> dict:
+def _default_smtp_send(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    from_email: str,
+    to_emails: list,
+    subject: str,
+    text_body: str,
+    html_body: str,
+    inline_images: list = None,
+    timeout: float = 12.0,
+) -> None:
+    root = MIMEMultipart("related")
+    root["Subject"] = subject
+    root["From"] = formataddr(("OpenFallGuard", from_email))
+    root["To"] = ", ".join(to_emails)
+    root["Date"] = formatdate(localtime=True)
+    root["Message-ID"] = make_msgid(domain=from_email.split("@", 1)[-1] if "@" in from_email else None)
+
+    alt = MIMEMultipart("alternative")
+    alt.attach(MIMEText(text_body, "plain", "utf-8"))
+    alt.attach(MIMEText(html_body, "html", "utf-8"))
+    root.attach(alt)
+
+    for cid, img_bytes, subtype in (inline_images or []):
+        img_part = MIMEImage(img_bytes, _subtype=subtype or "jpeg")
+        img_part.add_header("Content-ID", f"<{cid}>")
+        img_part.add_header("Content-Disposition", "inline", filename=f"{cid}.{subtype or 'jpg'}")
+        root.attach(img_part)
+
+    context = ssl.create_default_context()
+    if int(port) == 465:
+        with smtplib.SMTP_SSL(host, int(port), timeout=timeout, context=context) as server:
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, root.as_string())
+    else:
+        with smtplib.SMTP(host, int(port), timeout=timeout) as server:
+            server.ehlo()
+            server.starttls(context=context)
+            server.ehlo()
+            server.login(username, password)
+            server.sendmail(from_email, to_emails, root.as_string())
+
+
+def _resolve_smtp_settings(esc_cfg: dict, esc_secrets: dict) -> dict:
+    host = str(esc_cfg.get("smtp_host") or "").strip()
+    provider = str(esc_cfg.get("email_provider") or ("smtp" if host else "sns")).strip().lower()
+    if not host or provider == "sns":
+        return {}
+    username = str(esc_cfg.get("smtp_username") or "").strip()
+    password = str(esc_secrets.get("smtp_password") or "").strip()
+    to_raw = str(esc_cfg.get("smtp_to_emails") or "").strip() or os.environ.get("ALERT_EMAIL", "").strip()
+    to_emails = [p.strip() for p in re.split(r"[,;\n]+", to_raw) if p.strip()]
+    if not (username and password and to_emails):
+        return {}
+    try:
+        port = int(esc_cfg.get("smtp_port") or 465)
+    except (TypeError, ValueError):
+        port = 465
+    from_email = str(esc_cfg.get("smtp_from_email") or "").strip() or username
+    return {
+        "host": host,
+        "port": port,
+        "username": username,
+        "password": password,
+        "from_email": from_email,
+        "to_emails": to_emails,
+        "inline_photos": True,
+    }
+
+
+def process_s3_event(bucket: str, key: str, clients=None, http_request=None, smtp_send=None) -> dict:
     s3_client, dynamodb_resource, bedrock_client, sns_client, sfn_client, ssm_client = _unpack_clients(clients)
     req_fn = http_request or _default_http_request
+    smtp_fn = smtp_send or _default_smtp_send
 
     esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""), with_decryption=True)
     esc_secrets = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_SECRETS_SSM_PARAM", ""), with_decryption=True)
@@ -989,10 +1117,72 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
             message,
         )
 
-        if alert_topic_arn:
+        smtp_cfg = _resolve_smtp_settings(esc_cfg, esc_secrets)
+        smtp_sent = False
+        email_subject = f"Fall Alert: {room_name}"
+        if smtp_cfg:
+            inline_images = []
+            inline_html_parts = []
+            if smtp_cfg["inline_photos"]:
+                total_frames = len(event_frames)
+                for idx, (frame_key, frame_bytes) in enumerate(event_frames, start=1):
+                    cid = f"frame{idx}"
+                    subtype = _image_format_for_key(frame_key) or "jpeg"
+                    inline_images.append((cid, frame_bytes, subtype))
+                    caption = (
+                        f"<div style='font-size:12px;color:#64748b;margin:8px 0 4px 0;'>Frame {idx} of {total_frames}</div>"
+                        if total_frames > 1
+                        else ""
+                    )
+                    inline_html_parts.append(
+                        f"{caption}<img src='cid:{cid}' alt='Event Snapshot {idx}' "
+                        f"style='width:100%;max-width:552px;border-radius:8px;border:1px solid #cbd5e1;display:block;margin-bottom:10px;'/>"
+                    )
+            html_template = _load_template(
+                s3_client,
+                bucket,
+                "emails/fall_alert.html",
+                DEFAULT_FALL_ALERT_HTML_TEMPLATE,
+            )
+            html_body = html_template.format_map(
+                _SafeFormatDict(
+                    room_name=html.escape(room_name),
+                    device_id=html.escape(device_id),
+                    frames_analyzed=len(event_frames),
+                    confidence_pct=f"{verdict['confidence']:.0%}",
+                    reason=html.escape(verdict["reason"]),
+                    wait_seconds=wait_seconds,
+                    ack_url=html.escape(ack_url),
+                    inline_images_html="".join(inline_html_parts),
+                    disclaimer=html.escape(DISCLAIMER),
+                )
+            )
+            try:
+                smtp_fn(
+                    host=smtp_cfg["host"],
+                    port=smtp_cfg["port"],
+                    username=smtp_cfg["username"],
+                    password=smtp_cfg["password"],
+                    from_email=smtp_cfg["from_email"],
+                    to_emails=smtp_cfg["to_emails"],
+                    subject=email_subject,
+                    text_body=message,
+                    html_body=html_body,
+                    inline_images=inline_images,
+                )
+                smtp_sent = True
+                logger.info("SMTP rich HTML fall alert sent event_id=%s inline_images=%d", event_id, len(inline_images))
+            except Exception as exc:
+                logger.warning(
+                    "SMTP fall alert failed event_id=%s error=%s; falling back to SNS",
+                    event_id,
+                    type(exc).__name__,
+                )
+
+        if not smtp_sent and alert_topic_arn:
             sns_client.publish(
                 TopicArn=alert_topic_arn,
-                Subject=f"Fall Alert: {room_name}",
+                Subject=email_subject,
                 Message=message,
             )
 
@@ -1016,6 +1206,7 @@ def process_s3_event(bucket: str, key: str, clients=None, http_request=None) -> 
             "frames_analyzed": len(event_frames),
             "telegram_sent": telegram_sent,
             "webhook_sent": webhook_sent,
+            "smtp_sent": smtp_sent,
             "verdict": verdict,
             **ai_meta,
         }

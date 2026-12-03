@@ -319,6 +319,7 @@ Resources:
       Environment:
         Variables:
           ADMIN_PASSWORD: !Ref AdminPassword
+          ALERT_EMAIL: !Ref AlertEmail
           AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
           ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
           ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
@@ -391,6 +392,7 @@ Resources:
           DEVICES_TABLE: !Ref DevicesTable
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
           ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
           ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
@@ -451,6 +453,7 @@ Resources:
           EVENTS_TABLE: !Ref EventsTable
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
           ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
           ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
           ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
@@ -544,6 +547,7 @@ Resources:
           DEVICES_TABLE: !Ref DevicesTable
           EVENTS_TABLE: !Ref EventsTable
           ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
           AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
           ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
           ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
