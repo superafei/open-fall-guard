@@ -9,6 +9,7 @@ venv/
 # Local secrets & environment
 .env
 local/.env
+local/debug_snapshots/
 *.pem
 *.key
 

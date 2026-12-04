@@ -59,8 +59,10 @@ Open-source, self-hosted, privacy-first **home senior fall-detection & escalatin
 ## 3. Repository Layout
 ```text
 open-fall-guard/
-├── artifacts/                      # User-editable templates & AI reference photos (synced to S3 artifacts/)
+├── artifacts/                      # User-editable rules, templates & AI reference photos (templates/refs synced to S3 artifacts/)
 │   ├── README.md
+│   ├── rules/
+│   │   └── local_screening.json    # Local home box screening thresholds (defaults + per-device overrides)
 │   ├── templates/
 │   │   ├── prompts/                # verify_system.txt (live-overridable AI system prompt)
 │   │   ├── alerts/                 # fall_alert, escalation_voice, escalation_fallback, offline_alert, recovery_alert
@@ -69,10 +71,9 @@ open-fall-guard/
 ├── scripts/
 │   ├── sync_artifacts.sh           # One-command sync of artifacts/ to S3
 │   └── eval_prompt.py              # Offline vision prompt batch evaluation script
-├── local/                          # Runs on the home box (Windows / macOS / Linux; native Python or Docker)
-│   ├── app.py                      # Auto-loads .env, RTSP + YOLO screening, 3-frame burst upload, heartbeat pinger
-│   ├── start.bat                   # One-click Windows launcher (.venv + deps + app.py)
-│   ├── start.sh                    # One-click macOS/Linux launcher (.venv + deps + app.py)
+├── local/                          # Runs on the home box (Linux / macOS / WSL; Docker or native Python + ONNX)
+│   ├── app.py                      # Auto-loads .env, RTSP/video + ONNX YOLOv10n screening, 3-frame burst upload, heartbeat pinger
+│   ├── start.sh                    # One-click Linux/macOS launcher (.venv + deps + app.py)
 │   ├── .env.example
 │   ├── Dockerfile
 │   └── requirements.txt

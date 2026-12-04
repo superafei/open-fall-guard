@@ -8,6 +8,8 @@ This folder keeps all user-editable **alert templates**, **rich HTML email templ
 
 ```text
 artifacts/
+├── rules/
+│   └── local_screening.json            # Local home box screening thresholds (defaults + per-device overrides)
 ├── templates/
 │   ├── prompts/                        # Cloud AI system prompt (live-reloaded, no redeploy needed)
 │   │   └── verify_system.txt           # Fall-verification System Prompt (keep the JSON output schema)

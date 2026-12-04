@@ -1,0 +1,13 @@
+{
+  "defaults": {
+    "conf_threshold": 0.3,
+    "aspect_ratio_threshold": 1.15,
+    "dwell_seconds": 3.0,
+    "dwell_grace_seconds": 1.0,
+    "cooldown_seconds": 30.0,
+    "sample_fps": 3.0,
+    "burst_frames": 3,
+    "burst_interval_seconds": 1.5
+  },
+  "devices": {}
+}

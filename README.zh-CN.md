@@ -167,25 +167,11 @@ sam build && sam deploy
 2. 给它附加 ARN 为 `HomeDevicePutOnlyPolicyArn` 的策略（仅允许向 `events/*` 上传）。
 3. 为这个用户创建访问密钥。
 
-### 第 4 步：启动小主机（支持 Windows / macOS / Linux）
+### 第 4 步：启动小主机（Linux / macOS / Docker）
 
-先在 `local/` 目录下复制配置模板并填好最上面 6 行必填项（`local/app.py` 会自动读取同目录 `.env`）：
+先在 `local/` 目录下复制配置模板并填好最上面 6 行必填项（`local/app.py` 会自动读取同目录 `.env`）。首次启动会自动下载轻量级 **`yolov10n.onnx`** 模型（仅约 9 MB，纯 CPU ONNX Runtime 运行，无需安装 PyTorch）：
 
-#### 方式 A：一键原生运行（推荐用于二手 Windows / Mac 笔记本，无需装 Docker）
-
-- **Windows（PowerShell 或直接双击）**：
-  1. 在 `local\` 目录复制 `.env.example` 为 `.env`（`copy .env.example .env`）并用记事本填好 6 行必填项。
-  2. 双击运行 **`local\start.bat`**（或在终端执行 `cd local && start.bat`）。脚本会自动创建 `.venv`、安装依赖并启动监测。
-- **macOS / Linux**：
-  ```bash
-  cd local
-  cp .env.example .env
-  # 编辑 local/.env，填好最上面 6 行必填项
-  ./start.sh
-  ```
-  > macOS 防止息屏休眠可改用：`caffeinate -s ./start.sh`。
-
-#### 方式 B：Docker 运行（适合 Linux 迷你电脑，也兼容 Windows / macOS Docker Desktop）
+#### 方式 A：Docker 运行（推荐用于 Linux 迷你电脑 / 树莓派 5，也兼容 Docker Desktop）
 
 ```bash
 cd local
@@ -195,9 +181,19 @@ docker build -t openfallguard-local .
 docker run -d --restart unless-stopped --env-file .env openfallguard-local
 ```
 
-> **二手笔记本 24 小时运行小贴士**：
-> - 请在系统电源设置里**关闭自动睡眠 / 设为“合盖不睡眠”**，避免合上电脑后监控中断。
-> - 如果想直接用笔记本自带摄像头测试（`RTSP_URL=0`），Windows 和 macOS 请使用**方式 A（原生 Python）**，因为 Docker Desktop 无法直接调用本机摄像头；局域网 RTSP 摄像头两种方式均可正常使用。
+#### 方式 B：一键原生 Python 运行（Linux / macOS / WSL）
+
+```bash
+cd local
+cp .env.example .env
+# 编辑 local/.env，填好最上面 6 行必填项
+./start.sh
+```
+> macOS 防止息屏休眠可改用：`caffeinate -s ./start.sh`。
+
+> **没有硬件 RTSP 摄像头时怎么轻松测试（纯 Linux / WSL 均适用）**：
+> - **完全无摄像头（本地视频 / 照片测试）**：直接跑 `./start.sh --test-video sample_fall.mp4`（或 `./start.sh --test-image test.jpg`）离线测 ONNX 检测、驻留触发与 3 连拍逻辑；加上 `--upload` 即可把 3 连拍传到 S3 跑通云端全链路。也可以把 `RTSP_URL` 直接设为本地 `.mp4` 路径循环播放当模拟摄像头。
+> - **借用 Windows 笔记本自带摄像头给 WSL/Linux 测**：在 Windows 上运行单文件极轻量的 [MediaMTX](https://github.com/bluenviron/mediamtx)（`mediamtx.exe`）配合 `ffmpeg` 把摄像头推成本地 RTSP 流（`rtsp://<Windows宿主机IP>:8554/cam`），或用旧手机装个免费 RTSP 摄像头 App 连同一 Wi-Fi——走的是与真实 Tapo / Reolink 100% 相同的 RTSP 链路。
 
 ### 第 5 步：自行管理模板与 AI 参考图（`artifacts/` 目录）
 

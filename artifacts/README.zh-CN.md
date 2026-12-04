@@ -8,6 +8,8 @@
 
 ```text
 artifacts/
+├── rules/
+│   └── local_screening.json            # 本地小主机初筛规则阈值（全局默认 + 按房间覆盖）
 ├── templates/
 │   ├── prompts/                        # 云端 AI 校验提示词（可热更新，无需重新部署）
 │   │   └── verify_system.txt           # 跌倒识别 System Prompt（必须保留 JSON 输出格式要求）

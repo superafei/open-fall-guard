@@ -169,25 +169,11 @@ In the AWS console:
 2. Attach the policy whose ARN is `HomeDevicePutOnlyPolicyArn` (upload-only on `events/*`).
 3. Create an access key for that user.
 
-### Step 4. Start the home box (Windows / macOS / Linux)
+### Step 4. Start the home box (Linux / macOS / Docker)
 
-First copy `local/.env.example` to `local/.env` and fill in the 6 required lines (`local/app.py` automatically loads `.env` from the same folder):
+First copy `local/.env.example` to `local/.env` and fill in the 6 required lines (`local/app.py` automatically loads `.env` from the same folder). On first run it automatically downloads the tiny **`yolov10n.onnx`** model (~9 MB, pure CPU ONNX Runtime — no PyTorch needed):
 
-#### Option A: One-click native Python (recommended for used Windows / Mac laptops — no Docker needed)
-
-- **Windows (PowerShell or double-click)**:
-  1. Copy `local\.env.example` to `local\.env` (`copy .env.example .env`) and fill in the 6 required lines in Notepad.
-  2. Double-click **`local\start.bat`** (or run `cd local && start.bat`). It automatically creates `.venv`, installs dependencies, and starts watching.
-- **macOS / Linux**:
-  ```bash
-  cd local
-  cp .env.example .env
-  # Edit local/.env and fill in the 6 required lines
-  ./start.sh
-  ```
-  > On macOS, run `caffeinate -s ./start.sh` to keep the Mac awake while monitoring.
-
-#### Option B: Docker (great for Linux mini PCs; also works with Windows / macOS Docker Desktop)
+#### Option A: Docker (recommended for Linux mini PCs / Raspberry Pi 5; also works via Docker Desktop)
 
 ```bash
 cd local
@@ -197,9 +183,19 @@ docker build -t openfallguard-local .
 docker run -d --restart unless-stopped --env-file .env openfallguard-local
 ```
 
-> **Tips for running 24/7 on a spare laptop**:
-> - Disable automatic sleep and set **lid-close action to "Do nothing"** in power settings so monitoring never pauses.
-> - To test with a built-in laptop webcam (`RTSP_URL=0`), use **Option A (native Python)** on Windows/macOS since Docker Desktop cannot pass through the host webcam. Network RTSP cameras work with both options.
+#### Option B: One-click native Python (Linux / macOS / WSL)
+
+```bash
+cd local
+cp .env.example .env
+# Edit local/.env and fill in the 6 required lines
+./start.sh
+```
+> On macOS, run `caffeinate -s ./start.sh` to keep the Mac awake while monitoring.
+
+> **Testing without a hardware RTSP camera (super easy on Linux / WSL)**:
+> - **No camera at all (local video / photo)**: run `./start.sh --test-video sample_fall.mp4` (or `./start.sh --test-image test.jpg`) to test ONNX detection, dwell-time trigger, and 3-frame burst locally; add `--upload` to trigger the full cloud pipeline. You can also set `RTSP_URL=/path/to/sample_fall.mp4` to loop a video clip as a simulated camera.
+> - **Using a Windows laptop webcam from Linux / WSL**: run lightweight [MediaMTX](https://github.com/bluenviron/mediamtx) (`mediamtx.exe`) + `ffmpeg` on Windows to publish the webcam as a local RTSP stream (`rtsp://<windows-host-ip>:8554/cam`), or turn any spare phone into a temporary RTSP camera app on the same Wi-Fi — testing the exact same RTSP path as Tapo / Reolink!
 
 ### Step 5. Customize templates & AI reference photos (`artifacts/`)
 

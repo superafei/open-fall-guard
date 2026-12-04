@@ -11,4 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 
+# Keep ONNX weights persistent or pre-baked cleanly
+ENV YOLO_MODEL=/app/yolov10n.onnx
+
 CMD ["python3", "app.py"]

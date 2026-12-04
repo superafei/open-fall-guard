@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Externalized local screening rules & Edge CLI test modes** (`artifacts/rules/local_screening.json`, `local/app.py`): Moved local home box screening thresholds (with per-device overrides and `env > rules.json > built-in` precedence) into `artifacts/rules/local_screening.json`, and added `--self-test`, `--test-image`, `--test-video`, `--upload`, and local debug snapshot saving with resolution-adaptive bounding box labels (`--save-dir` / `DEBUG_SAVE_DIR`).
 - **One-click Pushover & Twilio live test buttons and Channel 1 Pushover Normal Alert** (`cloud/src/config/app.py`, `cloud/src/verify/app.py`): Added "Send Test Pushover Emergency Alert" and "Place Test Twilio Voice Call" (with automatic Twilio Trial fallback) alongside "Send Test Rich HTML Email" below Section 2; selecting Pushover in Channel 2 also reveals an auto-checked `Also send the Pushover Normal Alert in Channel 1` option that sends an instant `priority=0` snapshot push in Stage 1 at `$0` extra cost *(requires `sam build && sam deploy`)*.
 - **Rich HTML email via standard SMTP with automatic AWS SNS fallback** (`artifacts/templates/emails/*.html`, `cloud/src/config/app.py`, `verify`, `heartbeat`, `escalate`): Configure any standard SMTP mailbox (e.g., 163, Gmail App Password, QQ, iCloud) in `/admin/ai` — with a built-in "Send Test Rich HTML Email" button — to deliver responsive HTML alert cards with inline CID snapshot photos and color-coded weekly health digests; automatically falls back to AWS SNS if SMTP fails or `SMTP Host` is left blank *(run `./scripts/sync_artifacts.sh <EventsBucketName>` for S3 templates; `sam build && sam deploy` passes `ALERT_EMAIL` so recipient list can be left blank to reuse `AlertEmail`)*.
 - **Offline prompt evaluation CLI** (`scripts/eval_prompt.py` & `tests/cloud/test_eval_prompt.py`): Batch-evaluates the vision verification prompt against local test image sets.
@@ -19,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Git commit & changelog conventions** in `AGENTS.md` (Section 7) and this `CHANGELOG.md`.
 
 ### Changed
+- **Switched local home box from PyTorch/`ultralytics` to lightweight ONNX Runtime** (`local/app.py`, `local/requirements.txt`, `local/Dockerfile`, `local/start.sh`): Auto-downloads the ~9 MB Apache-2.0 `yolov10n.onnx` model on first run (cutting install size from ~2.5 GB to ~100 MB), supports both YOLOv10 end-to-end and YOLOv8/11 ONNX layouts, lowers default lying-person confidence to `0.30` with a `1.0s` jitter grace period (`DwellTracker`), auto-negotiates RTSP TCP→UDP transport, skips blank `.env` keys so `~/.aws/credentials` works seamlessly, and auto-recovers `.venv` when `ensurepip` is missing on Debian/Ubuntu/WSL *(re-run `./start.sh` or rebuild the `local/` Docker image)*.
 - **Refined `/admin/ai` Channels, ISP SMTP presets & Bedrock progressive disclosure** (`cloud/src/config/app.py`, `cloud/src/verify/app.py`, `cloud/src/heartbeat/app.py`):
   - **Section 1 (`AI Verification Providers`)**: Dynamically hides `Base URL` and `API Secret Key` when `Amazon Bedrock` is selected, displays an AWS IAM / Support ticket access notice, and uses a free-text `Model Name` field (zero hardcoded model lists); `Disabled (No Backup)` hides all backup fields.
   - **Section 2 (`Channels`)**: Split into **Channel 1 — Initial Alert (Instant)** (dropdown choosing Plain-Text Email via AWS SNS, Rich HTML Email via SMTP with common ISP host presets + `465`/`587` port dropdown, or Instant Chat Alert via Telegram) and **Channel 2 — Escalation (After 2 Minutes If Unacknowledged)** (mutually exclusive Twilio Voice / AWS Voice / Pushover Emergency).
@@ -34,3 +36,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 - **Twilio configuration & trial handling** (`cloud/src/config/app.py`, `cloud/src/escalate/app.py`): Added `AC...` Account SID and whitespace validation in `/admin/ai`, plus clearer error reporting and Twilio trial TwiML restriction handling *(requires `sam build && sam deploy`)*.
 - **SAM template deployment** (`cloud/template.yaml`): Fixed circular dependency and `PublicAccessBlock` typo.
+
+### Removed
+- **Native Windows batch launcher** (`local/start.bat`): Standardized the home box runtime on Linux / macOS / WSL and Docker (with local video testing and Windows-webcam-to-RTSP documentation in README).
