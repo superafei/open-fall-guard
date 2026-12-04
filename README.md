@@ -27,7 +27,7 @@ It also includes an optional **offline heartbeat monitor** (alerts if the home b
  Your camera (Tapo / Reolink, outbound video/RTSP blocked at the router)
         |  video over your home network
         v
- Home box (used laptop / mini PC — Windows, macOS, or Linux)
+ Home box (Linux mini PC / Raspberry Pi 5 / macOS / WSL)
         |-- every 15 min (optional) --> heartbeat ping (alerts if silent > 60 min)
         |
         |  when "someone may be on the floor" for 3+ seconds
@@ -58,12 +58,12 @@ Why require an explicit confirmation button click instead of "opened the email =
 | Item | Notes |
 |---|---|
 | A home camera with **RTSP** support | Tapo / Reolink are popular and cheap. Enable RTSP in the camera app and note the camera's local IP address. |
-| An always-on **home box** | A spare/used laptop (Windows / macOS) or a small N100 mini PC (Linux). |
+| An always-on **home box** | A small N100 mini PC / Raspberry Pi 5 (Linux), macOS laptop, or Docker host. |
 | An **AWS account** | You will create a low-privilege IAM user (see below). |
-| **Python 3.11+** or **Docker** on the home box | One-click native Python scripts are lighter for old laptops; Docker works great on Linux mini PCs. |
-| **AWS CLI** and **AWS SAM CLI** on your laptop | SAM CLI deploys the cloud stack for you. |
+| **Docker** or **Python 3.11+** on the home box | Docker (recommended) or `./start.sh` on Linux / macOS / WSL (uses lightweight ~9 MB ONNX Runtime — no PyTorch needed). |
+| **AWS CLI** and **AWS SAM CLI** *(for CLI deploy)* | Needed only for CLI/developer deployment via `sam deploy`. |
 
-### Install the tools on your laptop (one time)
+### Install the tools on your laptop (for CLI deploy)
 
 - **AWS CLI**: <https://aws.amazon.com/cli/>
 - **AWS SAM CLI**: <https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html>
@@ -91,7 +91,7 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 ### Step 1. Deploy the cloud part (zero interactive wizard!)
 
-Copy the minimal config file:
+Copy the minimal config file (see also [`docs/`](docs/README.md) for How-To guides):
 
 ```bash
 cd cloud
@@ -201,6 +201,7 @@ cp .env.example .env
 
 All user-editable templates and AI reference images live in one folder — [`artifacts/`](artifacts/README.md):
 
+- `artifacts/rules/local_screening.json`: tune local home box thresholds (`conf_threshold`, `aspect_ratio_threshold`, `dwell_seconds`, `dwell_grace_seconds`, and per-room overrides).
 - `artifacts/templates/prompts/verify_system.txt`: edit the cloud AI verification system prompt (live-reloaded from S3 without redeploying).
 - `artifacts/templates/alerts/`: edit plain-text alert, voice script, offline, and recovery wording.
 - `artifacts/templates/emails/`: edit rich HTML email templates (`fall_alert.html`, `escalation_fallback.html`, `offline_alert.html`, `recovery_alert.html`, `weekly_digest.html`) used by SMTP.

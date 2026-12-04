@@ -27,7 +27,7 @@ OpenFallGuard 用**两道筛选**：
  你的摄像头（Tapo / Reolink，路由器上已禁止它通过 RTSP 将监控视频外发）
         |  通过家里局域网传视频
         v
- 家里的小主机（二手笔记本 / 迷你电脑，支持 Windows / macOS / Linux）
+ 家里的小主机（Linux 迷你电脑 / 树莓派 5 / macOS / WSL）
         |-- 每 15 分钟（可选）--> 上报心跳（失联超 60 分钟自动提醒）
         |
         |  “可能有人躺在地上”持续 3 秒以上时触发（本地端宁愿放宽标准，
@@ -56,12 +56,12 @@ OpenFallGuard 用**两道筛选**：
 | 准备项 | 说明 |
 |---|---|
 | 支持 **RTSP** 的家用摄像头 | Tapo、Reolink 都便宜好用。在摄像头 App 里开启 RTSP，并记下摄像头的局域网 IP。 |
-| 一台 24 小时开机的**家用小主机** | 二手笔记本（Windows / macOS）或 N100 迷你电脑（Linux）。 |
+| 一台 24 小时开机的**家用小主机** | N100 迷你电脑 / 树莓派 5（Linux）、macOS 笔记本，或任意支持 Docker 的主机。 |
 | 一个 **AWS 账号** | 后面会创建一个低权限的 IAM 用户。 |
-| 小主机上装 **Python 3.11+** 或 **Docker** | 旧笔记本推荐直接用 Python 一键脚本（省内存）；Linux 迷你电脑推荐 Docker。 |
-| 你自己电脑上装 **AWS CLI** 和 **AWS SAM CLI** | SAM CLI 用来一键部署云端部分。 |
+| 小主机上装 **Docker** 或 **Python 3.11+** | 推荐 Docker，或直接在 Linux / macOS / WSL 运行 `./start.sh`（内置 ~9 MB 轻量 ONNX Runtime，无需 PyTorch）。 |
+| **AWS CLI** 与 **AWS SAM CLI** *(命令行部署用)* | 仅在通过命令行 `sam deploy` 部署时需要。 |
 
-### 在你的电脑上安装工具（只需一次）
+### 在你的电脑上安装工具（命令行部署用）
 
 - **AWS CLI**：<https://aws.amazon.com/cli/>
 - **AWS SAM CLI**：<https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html>
@@ -89,7 +89,7 @@ OpenFallGuard 用**两道筛选**：
 
 ### 第 1 步：部署云端部分（免交互问答）
 
-复制精简配置模板：
+复制精简配置模板（更多操作指南见 [`docs/`](docs/README.zh-CN.md)）：
 
 ```bash
 cd cloud
@@ -199,6 +199,7 @@ cp .env.example .env
 
 所有提醒文案、富文本 HTML 邮件模板、每周健康简报模板和 AI 辅助识别图片都统一放在 [`artifacts/`](artifacts/README.zh-CN.md) 目录中：
 
+- `artifacts/rules/local_screening.json`：本地小主机初筛阈值与防抖规则（支持全局默认与按房间独立覆盖）。
 - `artifacts/templates/prompts/verify_system.txt`：云端 AI 跌倒校验系统提示词（同步到 S3 即可热更新，无需重新部署）。
 - `artifacts/templates/alerts/`：纯文本告警邮件、语音外呼稿、离线与恢复文案模板。
 - `artifacts/templates/emails/`：SMTP 富文本 HTML 邮件模板（`fall_alert.html`、`escalation_fallback.html`、`offline_alert.html`、`recovery_alert.html`、`weekly_digest.html`）。

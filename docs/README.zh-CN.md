@@ -1,0 +1,14 @@
+# OpenFallGuard 文档中心（Docs）
+
+[English](README.md) | **中文**
+
+> **重要声明**：OpenFallGuard 仅作为辅助性居家安全原型，**不是医疗器械**，绝不能替代专业护理、人工看护或紧急电话（911）。
+
+这里汇总面向部署与日常使用的手把手操作指南（How-To）。
+
+## 相关参考文档
+
+- [项目主页 README](../README.zh-CN.md) — 架构原理、预计月费（约 1–2 美元）与快速开始。
+- [Artifacts 资源目录说明](../artifacts/README.zh-CN.md) — 自定义 AI 提示词、告警/富文本 HTML 邮件模板、每周健康简报、本地初筛规则（`artifacts/rules/local_screening.json`）与参考图。
+- [AI 参考图放置指南](../artifacts/reference_images/README.zh-CN.md) — 如何为每个房间添加基准图与管理误报反馈图。
+- [变更记录 CHANGELOG](../CHANGELOG.md) — 近期功能更新与升级说明。

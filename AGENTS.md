@@ -20,7 +20,7 @@ Open-source, self-hosted, privacy-first **home senior fall-detection & escalatin
 - **Stage 1 — Home Screening & Heartbeat (`local/`)**:
   - Runs on a local Raspberry Pi 5 / N100 mini PC inside the home LAN.
   - Pulls standard **RTSP** streams from any inexpensive plugged-in night-vision camera (e.g., Tapo / Reolink, camera internet blocked at router).
-  - Runs lightweight YOLO initial screening with dwell-time persistence + cooldown throttling and maintains a tiny rolling JPEG buffer.
+  - Runs lightweight ONNX Runtime (`yolov10n.onnx`, ~9 MB, auto-downloaded on first run) initial screening with `DwellTracker` jitter grace (`conf=0.30`, `grace=1.0s`), externalized per-device thresholds (`artifacts/rules/local_screening.json`), RTSP TCP→UDP auto-negotiation, cooldown throttling, and a tiny rolling JPEG buffer.
   - **Multi-frame burst upload**: uploads 3 chronological frames spaced ~1.5s apart (`BURST_FRAMES=3`, `BURST_INTERVAL_SECONDS=1.5`) so Bedrock sees temporal motion (catching slow/slumping falls). Earlier frames use `.jpeg` (`events/{device_id}/{ts}_1.jpeg`, `_2.jpeg`) and the final frame uploads last as `.jpg` (`events/{device_id}/{ts}_3.jpg`) with `burst-keys` metadata so S3's `.jpg` trigger fires `VerifyFunction` **exactly once** after all frames exist (while keeping single-file `.jpg` uploads 100% backward compatible).
   - Uses minimal-privilege IAM (`s3:PutObject` ONLY on `events/*`, zero PII on device).
   - Optional **heartbeat pinger**: sends `POST /heartbeat/{device_id}` with `X-Heartbeat-Key` every 15 minutes (`HEARTBEAT_INTERVAL_SECONDS=900`).
@@ -68,6 +68,8 @@ open-fall-guard/
 │   │   ├── alerts/                 # fall_alert, escalation_voice, escalation_fallback, offline_alert, recovery_alert
 │   │   └── weekly_digest/          # concise.txt, warm_family.txt, detailed_metrics.txt
 │   └── reference_images/           # shared/, <device_id>/, false-positives/<device_id>/
+├── docs/                           # Practical bilingual How-To guides
+│   └── README.md
 ├── scripts/
 │   ├── sync_artifacts.sh           # One-command sync of artifacts/ to S3
 │   └── eval_prompt.py              # Offline vision prompt batch evaluation script
@@ -152,4 +154,4 @@ Potential future enhancements (To-Do):
 6. **Email UX & future Amazon SES compliance**:
    - Add an explicit **"Do not reply to this email"** notice to both **SMTP** and **AWS SNS** email templates (preventing confused replies, especially when users send via their own SMTP mailbox).
    - When adding **Amazon SES** support later, include a **real, working unsubscribe link** in every SES template with clear per-category separation (e.g., **OpenFallGuard Fall Alerts** vs. **Weekly Health Digest** vs. other newsletters/updates) so unsubscribing from digests never disables emergency fall alerts.
-7. **Instant Stage 1 SMS option under Twilio settings**: Add a default-checked checkbox (`Also send instant SMS on initial alert (Stage 1)`) inside the Twilio Voice section of `/admin/ai` that reuses the configured Twilio credentials and phone numbers to send an immediate SMS alongside Stage 1 email/chat (failing gracefully without blocking email or 2-minute voice escalation, with a short note on per-SMS cost and Canada vs. US A2P 10DLC rules).
+7. **Pre-built multi-arch local Docker image on GHCR (`linux/amd64` + `linux/arm64`)**: Add a GitHub Actions release workflow to publish `ghcr.io/<owner>/open-fall-guard-local` (optionally bundling the ~9 MB `yolov10n.onnx` weights) plus a minimal `docker-compose.yml` so self-hosters on N100 mini PCs and Raspberry Pi 5 can run with a single `docker run` without building locally.
