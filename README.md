@@ -61,9 +61,9 @@ Why require an explicit confirmation button click instead of "opened the email =
 | An always-on **home box** | A small N100 mini PC / Raspberry Pi 5 (Linux), macOS laptop, or Docker host. |
 | An **AWS account** | You will create a low-privilege IAM user (see below). |
 | **Docker** or **Python 3.11+** on the home box | Docker (recommended) or `./start.sh` on Linux / macOS / WSL (uses lightweight ~9 MB ONNX Runtime — no PyTorch needed). |
-| **AWS CLI** and **AWS SAM CLI** *(for CLI deploy)* | Needed only for CLI/developer deployment via `sam deploy`. |
+| **AWS CLI** and **AWS SAM CLI** *(optional, for developers)* | Skip completely if using our [**point-and-click CloudFormation template**](docs/cloudformation-deploy.md) in your browser! |
 
-### Install the tools on your laptop (for CLI deploy)
+### Install the tools on your laptop (skip if using CloudFormation Web Console)
 
 - **AWS CLI**: <https://aws.amazon.com/cli/>
 - **AWS SAM CLI**: <https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html>
@@ -89,9 +89,12 @@ Everything in the cloud is pay-per-use, and nothing is billed while idle:
 
 ## Quickstart (Simplified Setup)
 
-### Step 1. Deploy the cloud part (zero interactive wizard!)
+### Step 1. Deploy the cloud part
 
-Copy the minimal config file (see also [`docs/`](docs/README.md) for How-To guides):
+> **Option A — Point & Click in AWS Web Console (Recommended, zero CLI!)**:
+> Download [`cloud/cloudformation.yaml`](cloud/cloudformation.yaml), upload it in AWS CloudFormation Console, fill only `AlertEmail` and `AdminPassword`, and click **Submit** — works in any AWS region and includes **1-click full cleanup** when you delete the stack. Follow the step-by-step [**CloudFormation Point-and-Click Guide**](docs/cloudformation-deploy.md) (see [`docs/`](docs/README.md) for all guides).
+
+**Option B — Developer CLI (`sam deploy`)**: Copy the minimal config file:
 
 ```bash
 cd cloud

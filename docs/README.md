@@ -6,6 +6,12 @@
 
 Practical, step-by-step How-To guides for setting up and running OpenFallGuard.
 
+## Guides
+
+| Guide | What it covers |
+|---|---|
+| [Zero-CLI AWS Deployment via CloudFormation](cloudformation-deploy.md) | Point-and-click deployment in the AWS web console using one single file (`cloud/cloudformation.yaml`) — zero CLI tools, works in any AWS region, and supports 1-click full cleanup on Delete. |
+
 ## References
 
 - [Main README](../README.md) — Architecture overview, monthly cost (~US$1–2), and quickstart.

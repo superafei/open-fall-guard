@@ -6,6 +6,12 @@
 
 这里汇总面向部署与日常使用的手把手操作指南（How-To）。
 
+## 操作指南
+
+| 指南 | 内容说明 |
+|---|---|
+| [通过 AWS CloudFormation 纯鼠标零命令行部署](cloudformation-deploy.zh-CN.md) | 在 AWS 网页控制台上传 1 个模板文件（`cloud/cloudformation.yaml`）即可点鼠标完成部署——零命令行、全球任意区域可用，支持在网页点 Delete 一键彻底清空全部资源。 |
+
 ## 相关参考文档
 
 - [项目主页 README](../README.zh-CN.md) — 架构原理、预计月费（约 1–2 美元）与快速开始。

@@ -1,0 +1,829 @@
+# AUTO-GENERATED from cloud/template.yaml via scripts/build_cloudformation.py — DO NOT EDIT BY HAND.
+# Point-and-click AWS CloudFormation template (upload directly in AWS Console -> CloudFormation -> Create stack).
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: OpenFallGuard - Home-Camera Fall Verification (Primary + Optional Backup AI Providers) with Multi-Frame Burst, Telegram/Webhook, Bot-Safe Ack, Two-Stage Escalation, Heartbeat & Weekly Digest
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: 1. Required Settings (Fill only these 2 fields to get started)
+        Parameters:
+          - AlertEmail
+          - AdminPassword
+      - Label:
+          default: 2. Source Code (Keep defaults unless using your own GitHub fork or release tag)
+        Parameters:
+          - SourceRepoUrl
+          - SourceRef
+          - CodeSyncNonce
+      - Label:
+          default: 3. Optional / Advanced (Normally configured later in the /admin/ai Web UI)
+        Parameters:
+          - PrimaryAiProvider
+          - PrimaryAiModelId
+          - PrimaryAiBaseUrl
+          - PrimaryAiApiKeyParam
+          - BackupAiProvider
+          - BackupAiModelId
+          - BackupAiBaseUrl
+          - BackupAiApiKeyParam
+          - MinConfidence
+          - EscalationWaitSeconds
+          - BackupEscalationWaitSeconds
+          - VoiceProvider
+          - EmergencyPhoneNumber
+          - BackupEmergencyPhoneNumber
+          - VoiceOriginationNumber
+          - TwilioAccountSid
+          - TwilioAuthToken
+          - TwilioFromNumber
+          - PushoverAppToken
+          - PushoverUserKey
+          - PushoverBackupUserKey
+          - TelegramBotToken
+          - TelegramChatId
+          - WebhookUrl
+          - WeeklyDigestTemplate
+          - HeartbeatApiKey
+          - HeartbeatTimeoutMinutes
+
+Parameters:
+  AlertEmail:
+    Type: String
+    Description: Email address to receive fall alerts, offline notices, and weekly health digests via Amazon SNS
+  TelegramBotToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Telegram Bot token (from @BotFather) for instant family-group photo alerts
+  TelegramChatId:
+    Type: String
+    Default: ""
+    Description: Optional Telegram chat or family group ID for instant alerts and weekly digests
+  WebhookUrl:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional generic Webhook URL (Discord / Slack / Feishu / WeCom / Home Assistant)
+  WeeklyDigestTemplate:
+    Type: String
+    Default: concise
+    Description: Weekly health digest template name (concise, warm_family, detailed_metrics, off, or a custom name in artifacts/templates/weekly_digest/)
+  AdminPassword:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Password to enable the /admin/ai Settings Web UI (manages AI providers, phone call escalation, wait timers, and notification secrets in free AWS SSM Parameter Store). Leave blank to disable the web UI.
+  PrimaryAiProvider:
+    Type: String
+    Default: openai
+    AllowedValues:
+      - openai
+      - bedrock
+    Description: Primary vision AI mode (openai = any OpenAI-compatible Chat Completions API; bedrock = Amazon Bedrock Converse). Can be managed live via /admin/ai.
+  PrimaryAiModelId:
+    Type: String
+    Default: ""
+    Description: Primary vision model ID (leave blank if configuring via /admin/ai Web UI)
+  PrimaryAiBaseUrl:
+    Type: String
+    Default: ""
+    Description: Primary OpenAI-compatible Base URL (leave blank if configuring via /admin/ai Web UI or using bedrock)
+  PrimaryAiApiKeyParam:
+    Type: String
+    Default: /openfallguard/primary-ai-api-key
+    AllowedPattern: "^/openfallguard/[A-Za-z0-9._/-]+$"
+    Description: AWS SSM Parameter Store (Standard SecureString, $0/month) path storing the primary OpenAI-compatible API key. Ignored when bedrock.
+  BackupAiProvider:
+    Type: String
+    Default: none
+    AllowedValues:
+      - none
+      - openai
+      - bedrock
+    Description: Optional backup vision AI mode (none, openai, or bedrock) used automatically if Primary returns HTTP 502 or any error. Can be managed live via /admin/ai.
+  BackupAiModelId:
+    Type: String
+    Default: ""
+    Description: Optional backup vision model ID (leave blank if disabled or configuring via /admin/ai Web UI)
+  BackupAiBaseUrl:
+    Type: String
+    Default: ""
+    Description: Optional backup OpenAI-compatible Base URL (leave blank if disabled, configuring via /admin/ai Web UI, or using bedrock)
+  BackupAiApiKeyParam:
+    Type: String
+    Default: /openfallguard/backup-ai-api-key
+    AllowedPattern: "^/openfallguard/[A-Za-z0-9._/-]+$"
+    Description: AWS SSM Parameter Store (Standard SecureString, $0/month) path storing the backup OpenAI-compatible API key. Ignored when bedrock.
+  MinConfidence:
+    Type: String
+    Default: "0.75"
+    Description: Minimum AI confidence score (0.0-1.0) required to trigger an alert
+  EscalationWaitSeconds:
+    Type: Number
+    Default: 120
+    Description: Seconds to wait for human POST acknowledgement before primary escalation
+  BackupEscalationWaitSeconds:
+    Type: Number
+    Default: 120
+    Description: Seconds to wait after primary escalation before alerting the backup contact
+  VoiceProvider:
+    Type: String
+    Default: aws
+    AllowedValues:
+      - none
+      - aws
+      - twilio
+    Description: Outbound voice call driver (none = disabled, aws = AWS End User Messaging Voice, twilio = Twilio Voice). Can be managed live via /admin/ai.
+  EmergencyPhoneNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 primary destination phone number for automated voice call escalation (e.g. +19025551234)
+  BackupEmergencyPhoneNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 backup contact phone number called if primary escalation goes unacknowledged
+  VoiceOriginationNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 AWS End User Messaging Voice origination number (Long Code, used when VoiceProvider=aws)
+  TwilioAccountSid:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Twilio Account SID (used when VoiceProvider=twilio)
+  TwilioAuthToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Twilio Auth Token (used when VoiceProvider=twilio)
+  TwilioFromNumber:
+    Type: String
+    Default: ""
+    Description: Optional E.164 Twilio caller phone number (used when VoiceProvider=twilio)
+  PushoverAppToken:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover Application API Token for Emergency Priority (bypass silent mode) alerts
+  PushoverUserKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover User/Group Key for primary Emergency Priority alerts
+  PushoverBackupUserKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional Pushover User Key for backup contact Emergency Priority alerts
+  HeartbeatApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: Optional shared secret sent in X-Heartbeat-Key header by the home box (leave blank to disable heartbeat endpoint)
+  HeartbeatTimeoutMinutes:
+    Type: Number
+    Default: 60
+    Description: Minutes without a home box heartbeat before sending an offline alert
+
+  SourceRepoUrl:
+    Type: String
+    Default: https://github.com/superafei/open-fall-guard
+    AllowedPattern: '^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/?$'
+    Description: Public GitHub repository URL to fetch OpenFallGuard code and templates from (defaults to official repo)
+  SourceRef:
+    Type: String
+    Default: main
+    AllowedPattern: "^[A-Za-z0-9._/-]+$"
+    Description: Git branch or release tag to deploy (e.g. main or v0.1.0)
+  CodeSyncNonce:
+    Type: String
+    Default: "1"
+    Description: Change this value (e.g. to 2) when updating the stack in CloudFormation to pull the latest code from GitHub
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 256
+    Runtime: python3.12
+
+Resources:
+  EventsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      # Deterministic BucketName breaks the CloudFormation circular dependency
+      # between EventsBucket's SAM S3 notification trigger and Lambda IAM/env refs.
+      BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: AutoExpireEventSnapshots
+            Prefix: events/
+            Status: Enabled
+            ExpirationInDays: 1
+
+  DevicesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: device_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: device_id
+          KeyType: HASH
+      SSESpecification:
+        SSEEnabled: true
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: event_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: event_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      SSESpecification:
+        SSEEnabled: true
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: OpenFallGuard Alerts
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Properties:
+      Protocol: email
+      TopicArn: !Ref AlertTopic
+      Endpoint: !Ref AlertEmail
+
+  AckHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+
+  AckFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      InlineCode: |
+        def lambda_handler(event, context):
+            return {'statusCode': 503, 'body': 'Initializing OpenFallGuard code...'}
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          EVENTS_TABLE: !Ref EventsTable
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+          PRESIGNED_URL_TTL_SECONDS: "900"
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - S3ReadPolicy:
+            BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/reference_images/false-positives/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+      Events:
+        GetAckPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /events/{event_id}
+            Method: GET
+        PostAckAction:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /events/{event_id}
+            Method: POST
+
+  ConfigFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      InlineCode: |
+        def lambda_handler(event, context):
+            return {'statusCode': 503, 'body': 'Initializing OpenFallGuard code...'}
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          ADMIN_PASSWORD: !Ref AdminPassword
+          ALERT_EMAIL: !Ref AlertEmail
+          AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
+          PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
+          PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
+          PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
+          PRIMARY_AI_API_KEY_SSM_PARAM: !Ref PrimaryAiApiKeyParam
+          BACKUP_AI_PROVIDER: !Ref BackupAiProvider
+          BACKUP_AI_MODEL_ID: !Ref BackupAiModelId
+          BACKUP_AI_BASE_URL: !Ref BackupAiBaseUrl
+          BACKUP_AI_API_KEY_SSM_PARAM: !Ref BackupAiApiKeyParam
+          ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
+          BACKUP_ESCALATION_WAIT_SECONDS: !Ref BackupEscalationWaitSeconds
+          VOICE_PROVIDER: !Ref VoiceProvider
+          EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
+          BACKUP_EMERGENCY_PHONE_NUMBER: !Ref BackupEmergencyPhoneNumber
+          VOICE_ORIGINATION_NUMBER: !Ref VoiceOriginationNumber
+          TWILIO_FROM_NUMBER: !Ref TwilioFromNumber
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEEKLY_DIGEST_TEMPLATE: !Ref WeeklyDigestTemplate
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+                - ssm:PutParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Encrypt
+                - kms:Decrypt
+                - kms:GenerateDataKey
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+      Events:
+        GetAiConfigPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai
+            Method: GET
+        PostAiConfigPage:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai
+            Method: POST
+        PostAiConfigLogin:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai/login
+            Method: POST
+        PostAiConfigLogout:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /admin/ai/logout
+            Method: POST
+
+  HeartbeatFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      InlineCode: |
+        def lambda_handler(event, context):
+            return {'statusCode': 503, 'body': 'Initializing OpenFallGuard code...'}
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          DEVICES_TABLE: !Ref DevicesTable
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
+          ADMIN_AI_CONFIG_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
+          HEARTBEAT_API_KEY: !Ref HeartbeatApiKey
+          HEARTBEAT_TIMEOUT_MINUTES: !Ref HeartbeatTimeoutMinutes
+          WEEKLY_DIGEST_TEMPLATE: !Ref WeeklyDigestTemplate
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DevicesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+      Events:
+        PostHeartbeat:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref AckHttpApi
+            Path: /heartbeat/{device_id}
+            Method: POST
+        CheckOfflineDevices:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            Description: Check for home boxes that have stopped sending heartbeats
+            Enabled: true
+        WeeklyHealthDigest:
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 16 ? * SUN *)
+            Description: Send weekly home safety health digest every Sunday at 16:00 UTC
+            Input: '{"mode":"weekly_digest"}'
+            Enabled: true
+
+  EscalateFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      InlineCode: |
+        def lambda_handler(event, context):
+            return {'statusCode': 503, 'body': 'Initializing OpenFallGuard code...'}
+      Handler: app.lambda_handler
+      Environment:
+        Variables:
+          EVENTS_TABLE: !Ref EventsTable
+          EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
+          ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
+          VOICE_PROVIDER: !Ref VoiceProvider
+          EMERGENCY_PHONE_NUMBER: !Ref EmergencyPhoneNumber
+          BACKUP_EMERGENCY_PHONE_NUMBER: !Ref BackupEmergencyPhoneNumber
+          VOICE_ORIGINATION_NUMBER: !Ref VoiceOriginationNumber
+          TWILIO_ACCOUNT_SID: !Ref TwilioAccountSid
+          TWILIO_AUTH_TOKEN: !Ref TwilioAuthToken
+          TWILIO_FROM_NUMBER: !Ref TwilioFromNumber
+          PUSHOVER_APP_TOKEN: !Ref PushoverAppToken
+          PUSHOVER_USER_KEY: !Ref PushoverUserKey
+          PUSHOVER_BACKUP_USER_KEY: !Ref PushoverBackupUserKey
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+        - Statement:
+            - Effect: Allow
+              Action:
+                - sms-voice:SendVoiceMessage
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/artifacts/templates/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+
+  EscalationStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Definition:
+        Comment: Wait for human POST acknowledgement, escalate to primary contact, then optionally wait and escalate to backup contact
+        StartAt: WaitForHumanAck
+        States:
+          WaitForHumanAck:
+            Type: Wait
+            SecondsPath: $.wait_seconds
+            Next: EscalatePrimary
+          EscalatePrimary:
+            Type: Task
+            Resource: !GetAtt EscalateFunction.Arn
+            Parameters:
+              event_id.$: $.event_id
+              stage: primary
+            ResultPath: $.primary_result
+            Next: ShouldEscalateBackup
+          ShouldEscalateBackup:
+            Type: Choice
+            Choices:
+              - Variable: $.primary_result.should_continue_to_backup
+                BooleanEquals: true
+                Next: WaitForBackupAck
+            Default: EscalationComplete
+          WaitForBackupAck:
+            Type: Wait
+            SecondsPath: $.backup_wait_seconds
+            Next: EscalateBackup
+          EscalateBackup:
+            Type: Task
+            Resource: !GetAtt EscalateFunction.Arn
+            Parameters:
+              event_id.$: $.event_id
+              stage: backup
+            End: true
+          EscalationComplete:
+            Type: Succeed
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref EscalateFunction
+
+  VerifyFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      InlineCode: |
+        def lambda_handler(event, context):
+            return {'statusCode': 503, 'body': 'Initializing OpenFallGuard code...'}
+      Handler: app.lambda_handler
+      Timeout: 60
+      Environment:
+        Variables:
+          DEVICES_TABLE: !Ref DevicesTable
+          EVENTS_TABLE: !Ref EventsTable
+          ALERT_TOPIC_ARN: !Ref AlertTopic
+          ALERT_EMAIL: !Ref AlertEmail
+          AI_CONFIG_SSM_PARAM: /openfallguard/ai-config
+          ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
+          ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
+          PRIMARY_AI_PROVIDER: !Ref PrimaryAiProvider
+          PRIMARY_AI_MODEL_ID: !Ref PrimaryAiModelId
+          PRIMARY_AI_BASE_URL: !Ref PrimaryAiBaseUrl
+          PRIMARY_AI_API_KEY_SSM_PARAM: !Ref PrimaryAiApiKeyParam
+          BACKUP_AI_PROVIDER: !Ref BackupAiProvider
+          BACKUP_AI_MODEL_ID: !Ref BackupAiModelId
+          BACKUP_AI_BASE_URL: !Ref BackupAiBaseUrl
+          BACKUP_AI_API_KEY_SSM_PARAM: !Ref BackupAiApiKeyParam
+          MIN_CONFIDENCE: !Ref MinConfidence
+          ESCALATION_STATE_MACHINE_ARN: !Ref EscalationStateMachine
+          ESCALATION_WAIT_SECONDS: !Ref EscalationWaitSeconds
+          BACKUP_ESCALATION_WAIT_SECONDS: !Ref BackupEscalationWaitSeconds
+          ACK_API_BASE_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+          WEBHOOK_URL: !Ref WebhookUrl
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - s3:DeleteObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/events/*"
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: "*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParameter
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard/*"
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: "*"
+              Condition:
+                StringEquals:
+                  kms:ViaService: !Sub "ssm.${AWS::Region}.amazonaws.com"
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DevicesTable
+        - DynamoDBWritePolicy:
+            TableName: !Ref EventsTable
+        - SNSPublishMessagePolicy:
+            TopicName: !GetAtt AlertTopic.TopicName
+        - StepFunctionsExecutionPolicy:
+            StateMachineName: !GetAtt EscalationStateMachine.Name
+      Events:
+        EventSnapshotUploaded:
+          Type: S3
+          Properties:
+            Bucket: !Ref EventsBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: events/
+                  - Name: suffix
+                    Value: .jpg
+
+  HomeDevicePutOnlyPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Minimal-privilege policy for the home box (PutObject ONLY on events/*)
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - s3:PutObject
+            Resource: !Sub "${EventsBucket.Arn}/events/*"
+
+  StackLifecycleFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: index.lambda_handler
+      Timeout: 120
+      InlineCode: |
+        import io,json,urllib.request,zipfile
+        def _cfn(ev,ctx,st,data=None,rsn=""):
+         b=json.dumps({"Status":st,"Reason":rsn or getattr(ctx,"log_stream_name","ok"),"PhysicalResourceId":ev.get("PhysicalResourceId") or "ofg-lc","StackId":ev.get("StackId",""),"RequestId":ev.get("RequestId",""),"LogicalResourceId":ev.get("LogicalResourceId","StackLifecycle"),"Data":data or {}}).encode()
+         urllib.request.urlopen(urllib.request.Request(ev["ResponseURL"],data=b,method="PUT",headers={"content-type":"","content-length":str(len(b))}),timeout=15).read()
+        def _pages(fn,k,it="NextToken",ot="NextToken",**kw):
+         tok=None
+         while True:
+          r=fn(**({**kw,it:tok} if tok else kw))
+          yield from r.get(k,[])
+          tok=r.get(ot)
+          if not tok: break
+        def _sync(p,lmb,s3,op):
+         u=f"{p['SourceRepoUrl'].rstrip('/')}/archive/{(p.get('SourceRef') or 'main').strip()}.zip"
+         with op(urllib.request.Request(u,headers={"User-Agent":"OFG/1.0"}),timeout=45) as r: raw=r.read()
+         fns,bkt,nu,ns=p["Functions"],p["EventsBucketName"],0,0
+         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+          for i in zf.infolist():
+           if i.is_dir() or "/" not in i.filename: continue
+           rel=i.filename.split("/",1)[1]
+           for k,fn in fns.items():
+            if rel==f"cloud/src/{k}/app.py":
+             buf=io.BytesIO()
+             with zipfile.ZipFile(buf,"w",zipfile.ZIP_DEFLATED) as oz: oz.writestr("app.py",zf.read(i.filename))
+             lmb.update_function_code(FunctionName=fn,ZipFile=buf.getvalue()); nu+=1
+           if rel.startswith(("artifacts/templates/","artifacts/rules/")) and not rel.endswith(".md"):
+            ct="text/html" if rel.endswith(".html") else ("application/json" if rel.endswith(".json") else "text/plain")
+            s3.put_object(Bucket=bkt,Key=rel,Body=zf.read(i.filename),ContentType=ct); ns+=1
+         if nu<len(fns): raise RuntimeError(f"Updated {nu}/{len(fns)} functions")
+         return nu,ns
+        def _welcome(p,sns,rt):
+         t,em=p.get("AlertTopicArn",""),p.get("AlertEmail","").strip().lower()
+         if not t: return "Not configured"
+         try: ok=any(x.get("Protocol")=="email" and x.get("Endpoint","").strip().lower()==em and x.get("SubscriptionArn","") not in ("","PendingConfirmation") for x in _pages(sns.list_subscriptions_by_topic,"Subscriptions",TopicArn=t))
+         except Exception: return "Check inbox & Spam folder, then click Confirm subscription."
+         if not ok: return "PENDING — Check inbox & Spam folder and manually click 'Confirm subscription' to receive setup emails & alerts."
+         if rt=="Create" and p.get("WelcomeMessage"):
+          try: sns.publish(TopicArn=t,Subject="OpenFallGuard Ready — Settings Link & Next Steps",Message=p["WelcomeMessage"]); return "CONFIRMED — Welcome email sent."
+          except Exception: return "CONFIRMED — Open AdminAiConfigUrl below."
+         return "CONFIRMED — Alerts active."
+        def _clean(p,s3,ssm):
+         bkt=p.get("EventsBucketName","")
+         if bkt:
+          try:
+           ks=[{"Key":x["Key"]} for x in _pages(s3.list_objects_v2,"Contents","ContinuationToken","NextContinuationToken",Bucket=bkt)]
+           for i in range(0,len(ks),1000): s3.delete_objects(Bucket=bkt,Delete={"Objects":ks[i:i+1000],"Quiet":True})
+          except Exception: pass
+         try:
+          ns=[x["Name"] for x in _pages(ssm.get_parameters_by_path,"Parameters",Path="/openfallguard",Recursive=True)]
+          for i in range(0,len(ns),10): ssm.delete_parameters(Names=ns[i:i+10])
+         except Exception: pass
+        def handle_lifecycle(ev,ctx,clients=None,opener=None,responder=None):
+         rt,p,sf=ev.get("RequestType","Create"),ev.get("ResourceProperties") or {},responder or _cfn
+         try:
+          if clients is None:
+           import boto3; clients=(boto3.client("lambda"),boto3.client("s3"),boto3.client("ssm"),boto3.client("sns"))
+          lmb,s3,ssm,sns=clients
+          if rt=="Delete": _clean(p,s3,ssm); sf(ev,ctx,"SUCCESS",{"EmailStatus":"Cleaned up"}); return {"status":"deleted"}
+          nu,ns=_sync(p,lmb,s3,opener or urllib.request.urlopen)
+          d={"FunctionsUpdated":str(nu),"TemplatesSynced":str(ns),"EmailStatus":_welcome(p,sns,rt)}
+          sf(ev,ctx,"SUCCESS",d); return d
+         except Exception as exc: sf(ev,ctx,"FAILED",rsn=f"{type(exc).__name__}: {exc}"); raise
+        def lambda_handler(event,context): return handle_lifecycle(event,context)
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - lambda:UpdateFunctionCode
+              Resource:
+                - !GetAtt VerifyFunction.Arn
+                - !GetAtt AckFunction.Arn
+                - !GetAtt ConfigFunction.Arn
+                - !GetAtt EscalateFunction.Arn
+                - !GetAtt HeartbeatFunction.Arn
+            - Effect: Allow
+              Action:
+                - s3:ListBucket
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+            - Effect: Allow
+              Action:
+                - s3:PutObject
+                - s3:DeleteObject
+              Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}/*"
+            - Effect: Allow
+              Action:
+                - ssm:GetParametersByPath
+                - ssm:DeleteParameters
+              Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/openfallguard*"
+            - Effect: Allow
+              Action:
+                - sns:ListSubscriptionsByTopic
+                - sns:Publish
+              Resource: !Ref AlertTopic
+
+  StackLifecycle:
+    Type: Custom::StackLifecycle
+    DependsOn:
+      - EventsBucket
+      - AlertEmailSubscription
+      - VerifyFunction
+      - AckFunction
+      - ConfigFunction
+      - EscalateFunction
+      - HeartbeatFunction
+    Properties:
+      ServiceToken: !GetAtt StackLifecycleFunction.Arn
+      SourceRepoUrl: !Ref SourceRepoUrl
+      SourceRef: !Ref SourceRef
+      CodeSyncNonce: !Ref CodeSyncNonce
+      EventsBucketName: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
+      AlertTopicArn: !Ref AlertTopic
+      AlertEmail: !Ref AlertEmail
+      AdminAiConfigUrl: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
+      HomeDevicePutOnlyPolicyArn: !Ref HomeDevicePutOnlyPolicy
+      WelcomeMessage: !Sub |
+        Welcome to OpenFallGuard! Your cloud setup is ready.
+
+        1. Open your Settings page (sign in with the AdminPassword you entered during setup):
+        https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai
+
+        2. Create your home box upload credential:
+        To allow your home box to upload captured photos to your private cloud storage, you need to create a dedicated upload account and save its credential for your home box.
+        We could have generated that credential for you automatically, but we strongly recommend creating and saving it yourself so we never transmit or store your private credential in plain text.
+
+        Private Cloud Storage Name: ${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}
+        Upload-Only Policy: ${HomeDevicePutOnlyPolicy}
+
+        This is an automated message — please do not reply to this email.
+        Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911.
+      Functions:
+        verify: !Ref VerifyFunction
+        ack: !Ref AckFunction
+        config: !Ref ConfigFunction
+        escalate: !Ref EscalateFunction
+        heartbeat: !Ref HeartbeatFunction
+
+Outputs:
+  Step1CheckEmailFirst:
+    Description: IMPORTANT — Check your email inbox (and Spam/Junk folder) right now!
+    Value: "AWS has sent a confirmation email to your AlertEmail address. Please check your Inbox AND Spam/Junk folder and manually click 'Confirm subscription' so you can receive the follow-up setup email and future fall alerts."
+  Step2EmailConfirmationStatus:
+    Description: Live email confirmation check captured at deployment time
+    Value: !GetAtt StackLifecycle.EmailStatus
+  Step3HomeBoxCredentialNote:
+    Description: Plain-language security note about creating your home box upload credential
+    Value: "To let your home box upload captured photos to your private cloud storage, please create a dedicated upload account in AWS IAM, attach HomeDevicePutOnlyPolicyArn below, and save its credential yourself. We could have generated it automatically, but we intentionally avoid sending or storing your private credential in plain text."
+  EventsBucketName:
+    Description: S3 bucket for home box uploads (events/) and user artifacts (artifacts/templates/, artifacts/reference_images/)
+    Value: !Ref EventsBucket
+  DevicesTableName:
+    Description: DynamoDB table for non-PII room context, heartbeat status, and weekly stats
+    Value: !Ref DevicesTable
+  EventsTableName:
+    Description: DynamoDB table tracking fall alert acknowledgement states
+    Value: !Ref EventsTable
+  AckApiBaseUrl:
+    Description: Base URL for human confirmation page (GET view / POST ack)
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod"
+  AdminAiConfigUrl:
+    Description: Protected Web UI to manage AI providers, phone call escalation, wait timers, and notification secrets in AWS SSM Parameter Store (requires AdminPassword)
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
+  HeartbeatApiBaseUrl:
+    Description: Base URL for home box heartbeat pings (POST /heartbeat/{device_id})
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/heartbeat"
+  AlertTopicArn:
+    Description: SNS topic ARN for fall alerts, offline notices, and weekly digests
+    Value: !Ref AlertTopic
+  HomeDevicePutOnlyPolicyArn:
+    Description: Attach this managed policy to your home box IAM user/role
+    Value: !Ref HomeDevicePutOnlyPolicy

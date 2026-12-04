@@ -69,8 +69,10 @@ open-fall-guard/
 │   │   └── weekly_digest/          # concise.txt, warm_family.txt, detailed_metrics.txt
 │   └── reference_images/           # shared/, <device_id>/, false-positives/<device_id>/
 ├── docs/                           # Practical bilingual How-To guides
-│   └── README.md
+│   ├── README.md
+│   └── cloudformation-deploy.md    # Point-and-click zero-CLI CloudFormation deploy & 1-click uninstall guide
 ├── scripts/
+│   ├── build_cloudformation.py     # Generates single-file cloud/cloudformation.yaml from cloud/template.yaml
 │   ├── sync_artifacts.sh           # One-command sync of artifacts/ to S3
 │   └── eval_prompt.py              # Offline vision prompt batch evaluation script
 ├── local/                          # Runs on the home box (Linux / macOS / WSL; Docker or native Python + ONNX)
@@ -79,8 +81,9 @@ open-fall-guard/
 │   ├── .env.example
 │   ├── Dockerfile
 │   └── requirements.txt
-├── cloud/                          # AWS SAM stack (ca-central-1 by default)
-│   ├── template.yaml
+├── cloud/                          # AWS SAM & single-file CloudFormation stack (ca-central-1 by default)
+│   ├── template.yaml               # Canonical SAM template
+│   ├── cloudformation.yaml         # Auto-generated single-file point-and-click CloudFormation template (with 1-click full cleanup)
 │   ├── samconfig.toml.example      # Zero-wizard minimal deploy template
 │   └── src/
 │       ├── verify/app.py           # VerifyFunction: S3 trigger → refs + burst AI (primary/backup) → Telegram/Webhook/SNS

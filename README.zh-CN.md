@@ -59,9 +59,9 @@ OpenFallGuard 用**两道筛选**：
 | 一台 24 小时开机的**家用小主机** | N100 迷你电脑 / 树莓派 5（Linux）、macOS 笔记本，或任意支持 Docker 的主机。 |
 | 一个 **AWS 账号** | 后面会创建一个低权限的 IAM 用户。 |
 | 小主机上装 **Docker** 或 **Python 3.11+** | 推荐 Docker，或直接在 Linux / macOS / WSL 运行 `./start.sh`（内置 ~9 MB 轻量 ONNX Runtime，无需 PyTorch）。 |
-| **AWS CLI** 与 **AWS SAM CLI** *(命令行部署用)* | 仅在通过命令行 `sam deploy` 部署时需要。 |
+| **AWS CLI** 与 **AWS SAM CLI** *(可选，仅开发者用)* | 使用浏览器 [**CloudFormation 纯鼠标部署**](docs/cloudformation-deploy.zh-CN.md) 时完全无需安装！ |
 
-### 在你的电脑上安装工具（命令行部署用）
+### 在你的电脑上安装工具（如用 CloudFormation 网页部署可跳过）
 
 - **AWS CLI**：<https://aws.amazon.com/cli/>
 - **AWS SAM CLI**：<https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html>
@@ -87,9 +87,12 @@ OpenFallGuard 用**两道筛选**：
 
 ## 快速开始（极简配置流程）
 
-### 第 1 步：部署云端部分（免交互问答）
+### 第 1 步：部署云端部分
 
-复制精简配置模板（更多操作指南见 [`docs/`](docs/README.zh-CN.md)）：
+> **方式 A — AWS 网页纯鼠标部署（推荐，零命令行！）**：
+> 下载单文件 [`cloud/cloudformation.yaml`](cloud/cloudformation.yaml)，在 AWS CloudFormation 控制台上传后只填 `AlertEmail` 和 `AdminPassword` 点提交即可——支持全球任意区域，并且点一下 Delete 就能**一键彻底清空全部资源**。详见 [**CloudFormation 纯鼠标部署指南**](docs/cloudformation-deploy.zh-CN.md)（更多指南见 [`docs/`](docs/README.zh-CN.md)）。
+
+**方式 B — 开发者命令行（`sam deploy`）**：复制精简配置模板：
 
 ```bash
 cd cloud
