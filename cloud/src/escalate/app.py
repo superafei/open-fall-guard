@@ -39,6 +39,7 @@ DEFAULT_FALLBACK_TEMPLATE = (
     "Observation: {reason}\n"
     "Please check immediately. (Configure AWS Voice, Twilio Voice, or Pushover Emergency "
     "to enable phone calls or silent-mode-bypassing push alerts.)\n"
+    "This is an automated message — please do not reply to this email.\n"
     "{disclaimer}\n"
 )
 
@@ -65,7 +66,7 @@ DEFAULT_FALLBACK_HTML_TEMPLATE = """<!doctype html>
               </p>
               {ack_button_html}
               <p style="font-size:13px;color:#475569;margin:12px 0 0 0;">Please check on your family member immediately.</p>
-              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">This is an automated message — please do not reply to this email.<br/>{disclaimer}</p>
             </td>
           </tr>
         </table>

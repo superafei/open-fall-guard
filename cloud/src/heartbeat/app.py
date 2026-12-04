@@ -33,12 +33,14 @@ DEFAULT_OFFLINE_TEMPLATE = (
     "Your home box for {room_name} ({device_id}) has not checked in for "
     "{silent_minutes} minutes (threshold: {timeout_minutes} minutes).\n"
     "Please check the home box power, internet connection, or Docker container.\n"
+    "This is an automated message — please do not reply to this email.\n"
     "{disclaimer}\n"
 )
 
 DEFAULT_RECOVERY_TEMPLATE = (
     "[OpenFallGuard RECOVERY]\n"
     "Your home box for {room_name} ({device_id}) is back online and sending heartbeats normally.\n"
+    "This is an automated message — please do not reply to this email.\n"
     "{disclaimer}\n"
 )
 
@@ -60,7 +62,7 @@ DEFAULT_OFFLINE_HTML_TEMPLATE = """<!doctype html>
             <td style="padding:20px 24px;font-size:14px;line-height:1.6;">
               <p style="margin:0 0 12px 0;">Your home box for <strong>{room_name}</strong> ({device_id}) has not checked in for <strong>{silent_minutes} minutes</strong> (threshold: {timeout_minutes} minutes).</p>
               <p style="margin:0 0 12px 0;color:#475569;">Please check the home box power, internet connection, or running service.</p>
-              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">This is an automated message — please do not reply to this email.<br/>{disclaimer}</p>
             </td>
           </tr>
         </table>
@@ -87,7 +89,7 @@ DEFAULT_RECOVERY_HTML_TEMPLATE = """<!doctype html>
           <tr>
             <td style="padding:20px 24px;font-size:14px;line-height:1.6;">
               <p style="margin:0 0 12px 0;">Your home box for <strong>{room_name}</strong> ({device_id}) is back online and sending heartbeats normally.</p>
-              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">{disclaimer}</p>
+              <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:12px;">This is an automated message — please do not reply to this email.<br/>{disclaimer}</p>
             </td>
           </tr>
         </table>
@@ -144,7 +146,9 @@ DEFAULT_WEEKLY_DIGEST_HTML_TEMPLATE = """<!doctype html>
                 {device_rows_html}
               </table>
               {service_health_html}
+              {admin_link_html}
               <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;line-height:1.5;">
+                This is an automated message — please do not reply to this email.<br/>
                 {disclaimer}
               </p>
             </td>
@@ -163,6 +167,7 @@ WEEKLY_DIGEST_TEMPLATES = {
         "Screened locally: {total_screened} | AI-filtered false positives: {total_false_positives} | "
         "Confirmed alerts: {total_confirmed_falls} | Offline events: {total_offline_events}\n"
         "{device_lines}\n\n"
+        "This is an automated message — please do not reply to this email.\n"
         "{disclaimer}\n"
     ),
     "warm_family": (
@@ -174,6 +179,7 @@ WEEKLY_DIGEST_TEMPLATES = {
         "Room summary:\n"
         "{device_lines}\n\n"
         "Wishing everyone at home a safe and peaceful week ahead!\n"
+        "This is an automated message — please do not reply to this email.\n"
         "{disclaimer}\n"
     ),
     "detailed_metrics": (
@@ -188,6 +194,7 @@ WEEKLY_DIGEST_TEMPLATES = {
         "- Offline Incidents: {total_offline_events}\n\n"
         "[Per-Device Breakdown]\n"
         "{device_lines}\n\n"
+        "This is an automated message — please do not reply to this email.\n"
         "{disclaimer}\n"
     ),
 }
@@ -963,6 +970,24 @@ def send_weekly_digest(
             + "".join(check_rows)
         )
 
+    admin_url = os.environ.get("ADMIN_AI_CONFIG_URL", "").strip()
+    admin_link_html = ""
+    if admin_url:
+        settings_line = f"Manage settings & notification channels: {admin_url}"
+        no_reply_marker = "This is an automated message — please do not reply to this email."
+        if no_reply_marker in message:
+            message = message.replace(no_reply_marker, f"{settings_line}\n\n{no_reply_marker}", 1)
+        elif DISCLAIMER in message:
+            message = message.replace(DISCLAIMER, f"{settings_line}\n\n{DISCLAIMER}", 1)
+        else:
+            message = f"{message.rstrip()}\n\n{settings_line}\n"
+        admin_link_html = (
+            "<p style='font-size:13px;color:#475569;margin:14px 0 0 0;'>"
+            "Manage AI, alert channels &amp; weekly digest settings: "
+            f"<a href='{html.escape(admin_url)}' style='color:#1d4ed8;font-weight:600;'>Open Settings Page</a>"
+            "</p>"
+        )
+
     digest_html_tpl = _load_template(
         s3_client,
         bucket,
@@ -983,6 +1008,7 @@ def send_weekly_digest(
             total_offline_events=total_offline_events,
             device_rows_html="".join(device_rows_html),
             service_health_html=service_health_html,
+            admin_link_html=admin_link_html,
             disclaimer=html.escape(DISCLAIMER),
         )
     )

@@ -47,6 +47,7 @@ DEFAULT_FALL_ALERT_TEMPLATE = (
     "(must click button within {wait_seconds}s):\n"
     "{ack_url}\n\n"
     "Note: Simply opening the link will NOT cancel the emergency alert.\n"
+    "This is an automated message — please do not reply to this email.\n"
     "{disclaimer}\n"
 )
 
@@ -87,6 +88,7 @@ DEFAULT_FALL_ALERT_HTML_TEMPLATE = """<!doctype html>
                 Simply opening this email will <strong>not</strong> cancel the emergency call.
               </p>
               <p style="font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:20px;padding-top:12px;line-height:1.5;">
+                This is an automated message — please do not reply to this email.<br/>
                 {disclaimer}
               </p>
             </td>

@@ -1,4 +1,5 @@
 [OpenFallGuard OFFLINE ALERT]
 Your home box for {room_name} ({device_id}) has not checked in for {silent_minutes} minutes (threshold: {timeout_minutes} minutes).
 Please check the home box power, internet connection, or Docker container.
+This is an automated message — please do not reply to this email.
 {disclaimer}

@@ -3,4 +3,5 @@ Devices online: {online_devices}/{total_devices}
 Screened locally: {total_screened} | AI-filtered false positives: {total_false_positives} | Confirmed alerts: {total_confirmed_falls} | Offline events: {total_offline_events}
 {device_lines}
 
+This is an automated message — please do not reply to this email.
 {disclaimer}

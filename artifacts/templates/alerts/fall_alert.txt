@@ -8,4 +8,5 @@ Open to view snapshot(s), confirm or mark false positive, and CANCEL automated e
 {ack_url}
 
 Note: Simply opening the link will NOT cancel the emergency alert.
+This is an automated message — please do not reply to this email.
 {disclaimer}

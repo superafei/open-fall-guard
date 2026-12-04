@@ -2250,6 +2250,56 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertIn("attachment_base64", po_calls[0][1])
         sns.publish.assert_called_once()
 
+    def test_weekly_digest_includes_admin_settings_link_and_no_reply_notice(self):
+        os.environ["ADMIN_AI_CONFIG_URL"] = "https://example.execute-api.ca-central-1.amazonaws.com/prod/admin/ai"
+        os.environ["WEEKLY_DIGEST_TEMPLATE"] = "concise"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+        heartbeat_app._SSM_CACHE.clear()
+
+        ddb = MagicMock()
+        ddb.Table.return_value.scan.return_value = {"Items": []}
+        sns = MagicMock()
+        s3 = MagicMock()
+        s3.get_object.side_effect = Exception("use builtin")
+        ssm = MagicMock()
+        ssm.get_parameter.side_effect = lambda Name, WithDecryption=False: {
+            "/openfallguard/escalation-config": {
+                "Parameter": {
+                    "Value": json.dumps(
+                        {
+                            "initial_channel": "smtp",
+                            "smtp_host": "smtp.163.com",
+                            "smtp_port": 465,
+                            "smtp_username": "sender@163.com",
+                            "smtp_to_emails": "family@example.com",
+                        }
+                    )
+                }
+            },
+            "/openfallguard/escalation-secrets": {
+                "Parameter": {"Value": json.dumps({"smtp_password": "smtp-test-secret"})}
+            },
+        }[Name]
+
+        sent_emails = []
+
+        def fake_smtp(**kwargs):
+            sent_emails.append(kwargs)
+
+        res = heartbeat_app.send_weekly_digest(
+            clients=(ddb, sns, s3, ssm),
+            smtp_send=fake_smtp,
+            now=1700000000,
+        )
+        self.assertTrue(res["smtp_sent"])
+        self.assertIn("https://example.execute-api.ca-central-1.amazonaws.com/prod/admin/ai", res["message"])
+        self.assertIn("please do not reply to this email", res["message"])
+        self.assertEqual(len(sent_emails), 1)
+        self.assertIn("Open Settings Page", sent_emails[0]["html_body"])
+        self.assertIn("https://example.execute-api.ca-central-1.amazonaws.com/prod/admin/ai", sent_emails[0]["html_body"])
+        self.assertIn("please do not reply to this email", sent_emails[0]["html_body"])
+
 
 if __name__ == "__main__":
     unittest.main()

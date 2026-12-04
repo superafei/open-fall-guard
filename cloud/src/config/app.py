@@ -832,6 +832,7 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_se
                 "OpenFallGuard SMTP Rich Email Test\n\n"
                 "Your SMTP server is configured and working properly.\n"
                 "Future fall alerts and weekly health digests will arrive as rich HTML emails (with automatic AWS SNS fallback).\n"
+                "This is an automated message — please do not reply to this email.\n"
                 "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911."
             )
             test_html = (
@@ -845,6 +846,7 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_se
                 "<p>Your SMTP server is configured and delivering rich HTML emails cleanly.</p>"
                 "<p style='color:#475569;'>Fall alerts (with optional inline snapshots) and weekly health digests will now use this channel, with automatic fallback to AWS SNS if SMTP is ever unreachable.</p>"
                 "<p style='font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;margin-top:18px;padding-top:10px;'>"
+                "This is an automated message — please do not reply to this email.<br/>"
                 "Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911.</p>"
                 "</div></div></body></html>"
             )

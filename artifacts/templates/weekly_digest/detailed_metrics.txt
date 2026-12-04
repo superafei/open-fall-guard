@@ -12,4 +12,5 @@ Generated (UTC): {generated_at}
 [Per-Device Breakdown]
 {device_lines}
 
+This is an automated message — please do not reply to this email.
 {disclaimer}

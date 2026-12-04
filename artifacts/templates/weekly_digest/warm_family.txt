@@ -7,4 +7,5 @@ Room summary:
 {device_lines}
 
 Wishing everyone at home a safe and peaceful week ahead!
+This is an automated message — please do not reply to this email.
 {disclaimer}
