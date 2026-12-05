@@ -49,15 +49,13 @@ def _sync(p,lmb,s3,op):
  return nu,ns
 def _welcome(p,sns,rt):
  t,em=p.get("AlertTopicArn",""),p.get("AlertEmail","").strip().lower()
- if not t: return "Not configured"
- try: ok=any(x.get("Protocol")=="email" and x.get("Endpoint","").strip().lower()==em and x.get("SubscriptionArn","") not in ("","PendingConfirmation") for x in _pages(sns.list_subscriptions_by_topic,"Subscriptions",TopicArn=t))
- except Exception: return "Check inbox & Spam folder, then click Confirm subscription."
- if not ok: return "PENDING — Check inbox & Spam folder and manually click 'Confirm subscription' to receive setup emails & alerts."
- if rt=="Create" and p.get("WelcomeMessage"):
-  try: sns.publish(TopicArn=t,Subject="OpenFallGuard Ready — Settings Link & Next Steps",Message=p["WelcomeMessage"]); return "CONFIRMED — Welcome email sent."
-  except Exception: return "CONFIRMED — Open AdminAiConfigUrl below."
- return "CONFIRMED — Alerts active."
-def _clean(p,s3,ssm):
+ if not t or rt!="Create" or not p.get("WelcomeMessage"): return "skipped"
+ try:
+  ok=any(x.get("Protocol")=="email" and x.get("Endpoint","").strip().lower()==em and x.get("SubscriptionArn","") not in ("","PendingConfirmation") for x in _pages(sns.list_subscriptions_by_topic,"Subscriptions",TopicArn=t))
+  if ok: sns.publish(TopicArn=t,Subject="OpenFallGuard Ready — Settings Link & Next Steps",Message=p["WelcomeMessage"]); return "sent"
+ except Exception: pass
+ return "not_confirmed_yet"
+def _clean(p,s3,ssm,iam):
  bkt=p.get("EventsBucketName","")
  if bkt:
   try:
@@ -68,15 +66,20 @@ def _clean(p,s3,ssm):
   ns=[x["Name"] for x in _pages(ssm.get_parameters_by_path,"Parameters",Path="/openfallguard",Recursive=True)]
   for i in range(0,len(ns),10): ssm.delete_parameters(Names=ns[i:i+10])
  except Exception: pass
+ u=p.get("HomeBoxUserName","")
+ if u and iam is not None:
+  try:
+   for k in iam.list_access_keys(UserName=u).get("AccessKeyMetadata",[]): iam.delete_access_key(UserName=u,AccessKeyId=k["AccessKeyId"])
+  except Exception: pass
 def handle_lifecycle(ev,ctx,clients=None,opener=None,responder=None):
  rt,p,sf=ev.get("RequestType","Create"),ev.get("ResourceProperties") or {},responder or _cfn
  try:
   if clients is None:
-   import boto3; clients=(boto3.client("lambda"),boto3.client("s3"),boto3.client("ssm"),boto3.client("sns"))
-  lmb,s3,ssm,sns=clients
-  if rt=="Delete": _clean(p,s3,ssm); sf(ev,ctx,"SUCCESS",{"EmailStatus":"Cleaned up"}); return {"status":"deleted"}
+   import boto3; clients=(boto3.client("lambda"),boto3.client("s3"),boto3.client("ssm"),boto3.client("sns"),boto3.client("iam"))
+  lmb,s3,ssm,sns,iam=(clients if len(clients)==5 else (*clients,None))
+  if rt=="Delete": _clean(p,s3,ssm,iam); sf(ev,ctx,"SUCCESS",{"Status":"Cleaned up"}); return {"status":"deleted"}
   nu,ns=_sync(p,lmb,s3,opener or urllib.request.urlopen)
-  d={"FunctionsUpdated":str(nu),"TemplatesSynced":str(ns),"EmailStatus":_welcome(p,sns,rt)}
+  d={"FunctionsUpdated":str(nu),"TemplatesSynced":str(ns),"WelcomeEmail":_welcome(p,sns,rt)}
   sf(ev,ctx,"SUCCESS",d); return d
  except Exception as exc: sf(ev,ctx,"FAILED",rsn=f"{type(exc).__name__}: {exc}"); raise
 def lambda_handler(event,context): return handle_lifecycle(event,context)
@@ -144,15 +147,22 @@ EXTRA_PARAMETERS_BLOCK = r"""  SourceRepoUrl:
     Description: Change this value (e.g. to 2) when updating the stack in CloudFormation to pull the latest code from GitHub
 """
 
-EXTRA_OUTPUTS_BLOCK = """  Step1CheckEmailFirst:
-    Description: IMPORTANT — Check your email inbox (and Spam/Junk folder) right now!
-    Value: "AWS has sent a confirmation email to your AlertEmail address. Please check your Inbox AND Spam/Junk folder and manually click 'Confirm subscription' so you can receive the follow-up setup email and future fall alerts."
-  Step2EmailConfirmationStatus:
-    Description: Live email confirmation check captured at deployment time
-    Value: !GetAtt StackLifecycle.EmailStatus
-  Step3HomeBoxCredentialNote:
-    Description: Plain-language security note about creating your home box upload credential
-    Value: "To let your home box upload captured photos to your private cloud storage, please create a dedicated upload account in AWS IAM, attach HomeDevicePutOnlyPolicyArn below, and save its credential yourself. We could have generated it automatically, but we intentionally avoid sending or storing your private credential in plain text."
+CFN_OUTPUTS_BLOCK = """Outputs:
+  AdminAiConfigUrl:
+    Description: Your OpenFallGuard Settings web page (sign in with your AdminPassword)
+    Value: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
+  EventsBucketName:
+    Description: Private cloud storage name used in your home box configuration
+    Value: !Ref EventsBucket
+  Step1:
+    Description: Step 1 — Confirm your alert email subscription
+    Value: "Check your AlertEmail Inbox AND Spam/Junk folder right now, and manually click 'Confirm subscription' in the AWS confirmation email (required for fall alerts and as your automatic fallback even if you configure SMTP later)."
+  Step2:
+    Description: Step 2 — Configure AI & notification channels
+    Value: "Open AdminAiConfigUrl above and sign in with your AdminPassword to choose your AI provider, notification channels, and 2-minute escalation."
+  Step3:
+    Description: Step 3 — Generate & save your home box upload credential (account & upload-only permission are already set up; open this link and click Create)
+    Value: !Sub "https://console.aws.amazon.com/iam/home#/users/details/${HomeDeviceUser}?section=security_credentials"
 """
 
 
@@ -205,12 +215,18 @@ def build_lifecycle_resources_yaml() -> str:
         "                - sns:ListSubscriptionsByTopic\n"
         "                - sns:Publish\n"
         "              Resource: !Ref AlertTopic\n"
+        "            - Effect: Allow\n"
+        "              Action:\n"
+        "                - iam:ListAccessKeys\n"
+        "                - iam:DeleteAccessKey\n"
+        "              Resource: !GetAtt HomeDeviceUser.Arn\n"
         "\n"
         "  StackLifecycle:\n"
         "    Type: Custom::StackLifecycle\n"
         "    DependsOn:\n"
         "      - EventsBucket\n"
         "      - AlertEmailSubscription\n"
+        "      - HomeDeviceUser\n"
         "      - VerifyFunction\n"
         "      - AckFunction\n"
         "      - ConfigFunction\n"
@@ -224,6 +240,7 @@ def build_lifecycle_resources_yaml() -> str:
         "      EventsBucketName: !Sub \"${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}\"\n"
         "      AlertTopicArn: !Ref AlertTopic\n"
         "      AlertEmail: !Ref AlertEmail\n"
+        "      HomeBoxUserName: !Ref HomeDeviceUser\n"
         "      AdminAiConfigUrl: !Sub \"https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai\"\n"
         "      HomeDevicePutOnlyPolicyArn: !Ref HomeDevicePutOnlyPolicy\n"
         "      WelcomeMessage: !Sub |\n"
@@ -232,12 +249,13 @@ def build_lifecycle_resources_yaml() -> str:
         "        1. Open your Settings page (sign in with the AdminPassword you entered during setup):\n"
         "        https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai\n"
         "\n"
-        "        2. Create your home box upload credential:\n"
-        "        To allow your home box to upload captured photos to your private cloud storage, you need to create a dedicated upload account and save its credential for your home box.\n"
-        "        We could have generated that credential for you automatically, but we strongly recommend creating and saving it yourself so we never transmit or store your private credential in plain text.\n"
+        "        2. Generate your home box upload credential:\n"
+        "        We have already created your dedicated upload-only home box account and attached its upload-only permission for your private cloud storage.\n"
+        "        To keep your private credential out of plain text, simply open the link below, click Create to generate a credential, and save it for your home box:\n"
+        "        https://console.aws.amazon.com/iam/home#/users/details/${HomeDeviceUser}?section=security_credentials\n"
         "\n"
+        "        Home Box Account: ${HomeDeviceUser}\n"
         "        Private Cloud Storage Name: ${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}\n"
-        "        Upload-Only Policy: ${HomeDevicePutOnlyPolicy}\n"
         "\n"
         "        This is an automated message — please do not reply to this email.\n"
         "        Disclaimer: Auxiliary home safety prototype only — not a medical device or replacement for 911.\n"
@@ -293,14 +311,14 @@ def generate_cloudformation_yaml(sam_text: str) -> str:
     if n_code != 5:
         raise ValueError(f"Expected 5 Lambda CodeUri entries in cloud/template.yaml, found {n_code}")
 
-    # 4. Insert StackLifecycleFunction + Custom::StackLifecycle right before Outputs:
+    # 4. Insert StackLifecycleFunction + Custom::StackLifecycle and replace Outputs with streamlined 5-item view
     lifecycle_yaml = build_lifecycle_resources_yaml()
     text, n_out = re.subn(
-        r"^Outputs:\n",
-        lifecycle_yaml + "\nOutputs:\n" + EXTRA_OUTPUTS_BLOCK,
+        r"^Outputs:\n.*\Z",
+        lifecycle_yaml + "\n" + CFN_OUTPUTS_BLOCK,
         text,
         count=1,
-        flags=re.MULTILINE,
+        flags=re.MULTILINE | re.DOTALL,
     )
     if n_out != 1:
         raise ValueError("Could not locate Outputs block in cloud/template.yaml")

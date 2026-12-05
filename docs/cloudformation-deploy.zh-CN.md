@@ -34,11 +34,13 @@
 
 ## 第 4 步：查看 Outputs（输出）页
 
-等堆栈状态变成绿色 **`CREATE_COMPLETE`** 后，切到 **Outputs** 标签页：
+等堆栈状态变成绿色 **`CREATE_COMPLETE`** 后，切到 **Outputs** 标签页，里面只保留最精简的 5 项：
 
-- **`Step1CheckEmailFirst`** 与 **`Step2EmailConfirmationStatus`**：会明确提醒你检查收件箱/垃圾箱，并直接显示实时确认状态——**`CONFIRMED`**（已确认，欢迎邮件已发）或 **`PENDING`**（尚未确认，请先去邮箱点确认链接）。
-- **`AdminAiConfigUrl`**：点开它并用刚才设的 `AdminPassword` 登录，即可配置 AI 模型、通知通道和升级方式。
-- **`Step3HomeBoxCredentialNote`**：说明如何在 AWS IAM 网页里为家用小主机创建专属上传账号、绑定 **`HomeDevicePutOnlyPolicyArn`** 并自己保存好该 **credential**（我们刻意不以明文形式帮你传递或保存该 credential，更安全）。
+- **`AdminAiConfigUrl`**：点开即可进入你的 `/admin/ai` 设置网页。
+- **`EventsBucketName`**：家用小主机配置时要填的云端私有存储名。
+- **`Step1`**：提醒检查收件箱**和垃圾箱（Spam / Junk）**并手动点击 *"Confirm subscription"*，激活后续告警与周报邮件（即使后续配了 SMTP，它也会作为自动兜底通道）。
+- **`Step2`**：打开上面的 **`AdminAiConfigUrl`** 并用 `AdminPassword` 登录，配置 AI 模型、通知通道和 2 分钟升级方式。
+- **`Step3`**：直达已为你建好并绑好仅上传权限的小主机 IAM 账号页面——点开后只需点一下 **Create** 生成一份 **credential** 并自己保存给小主机使用（全程不以明文生成或传递）。
 
 ## 后续一键更新到最新版（同样零命令行）
 
@@ -52,5 +54,4 @@
 如果将来不再使用，想彻底清掉所有云端资源、杜绝任何残留或费用：
 
 1. 打开 **CloudFormation** → 选中 `open-fall-guard` → 点击 **Delete（删除）** 并确认；
-2. 模板内置的清理程序会在删栈时**自动清空你的云端照片存储空间**，并**删除 `/admin/ai` 运行时写入的所有 `/openfallguard/*` 配置和密钥**，随后 CloudFormation 一次性把全部云端资源彻底删干净（不会出现“存储非空删不掉”的报错，也没有孤儿配置残留）。
-3. *（如果你之前在 IAM 网页手动创建过小主机上传账号 `openfallguard-home`，顺手去 IAM 网页把它也删掉即可。）*
+2. 模板内置的清理程序会在删栈时**自动清空你的云端照片存储空间**、**删除 `/admin/ai` 运行时写入的所有 `/openfallguard/*` 配置和密钥**，并**自动清掉你在 IAM 里为小主机生成的 credential**，随后 CloudFormation 一次性把包括该上传账号在内的全部云端资源彻底删干净——真正零残留、零手动善后。

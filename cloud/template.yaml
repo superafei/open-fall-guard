@@ -624,6 +624,12 @@ Resources:
               - s3:PutObject
             Resource: !Sub "${EventsBucket.Arn}/events/*"
 
+  HomeDeviceUser:
+    Type: AWS::IAM::User
+    Properties:
+      ManagedPolicyArns:
+        - !Ref HomeDevicePutOnlyPolicy
+
 Outputs:
   EventsBucketName:
     Description: S3 bucket for home box uploads (events/) and user artifacts (artifacts/templates/, artifacts/reference_images/)
@@ -647,5 +653,11 @@ Outputs:
     Description: SNS topic ARN for fall alerts, offline notices, and weekly digests
     Value: !Ref AlertTopic
   HomeDevicePutOnlyPolicyArn:
-    Description: Attach this managed policy to your home box IAM user/role
+    Description: Upload-only permission policy (already attached to HomeBoxUserName)
     Value: !Ref HomeDevicePutOnlyPolicy
+  HomeBoxUserName:
+    Description: Pre-created upload-only AWS IAM account for your home box (policy already attached)
+    Value: !Ref HomeDeviceUser
+  HomeBoxCredentialConsoleUrl:
+    Description: Open this AWS IAM page and click Create to generate your home box upload credential
+    Value: !Sub "https://console.aws.amazon.com/iam/home#/users/details/${HomeDeviceUser}?section=security_credentials"

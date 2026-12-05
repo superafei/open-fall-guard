@@ -62,14 +62,19 @@ class TestSingleFileCloudFormation(unittest.TestCase):
         self.assertNotIn("CodeUri: src/", actual_cfn)
         # Must use index.lambda_handler on the inline lifecycle function
         self.assertIn("Handler: index.lambda_handler", actual_cfn)
-        # Plain-language credential & email confirmation notes present without S3/access-key jargon
-        self.assertIn("Step1CheckEmailFirst:", actual_cfn)
-        self.assertIn("Step2EmailConfirmationStatus:", actual_cfn)
-        self.assertIn("Step3HomeBoxCredentialNote:", actual_cfn)
-        self.assertIn("Spam/Junk", actual_cfn)
-        self.assertIn("credential", actual_cfn)
-        self.assertNotIn("S3 bucket", builder.EXTRA_OUTPUTS_BLOCK)
-        self.assertNotIn("access key", builder.EXTRA_OUTPUTS_BLOCK.lower())
+        # Outputs must contain ONLY the 5 streamlined user-facing entries (no internal tables/ARNs/PENDING)
+        outputs_section = actual_cfn.split("\nOutputs:\n", 1)[1]
+        output_keys = [
+            line.strip().rstrip(":")
+            for line in outputs_section.splitlines()
+            if line.startswith("  ") and not line.startswith("    ") and line.strip().endswith(":")
+        ]
+        self.assertEqual(output_keys, ["AdminAiConfigUrl", "EventsBucketName", "Step1", "Step2", "Step3"])
+        self.assertIn("HomeDeviceUser:", actual_cfn)
+        self.assertIn("Spam/Junk", outputs_section)
+        self.assertIn("credential", outputs_section)
+        self.assertNotIn("S3 bucket", builder.CFN_OUTPUTS_BLOCK)
+        self.assertNotIn("access key", builder.CFN_OUTPUTS_BLOCK.lower())
 
     def test_lifecycle_create_confirmed_syncs_all_functions_and_sends_welcome_email(self):
         builder = _load_builder()
@@ -126,7 +131,7 @@ class TestSingleFileCloudFormation(unittest.TestCase):
 
         self.assertEqual(res["FunctionsUpdated"], "5")
         self.assertEqual(res["TemplatesSynced"], "3")
-        self.assertTrue(res["EmailStatus"].startswith("CONFIRMED"))
+        self.assertEqual(res["WelcomeEmail"], "sent")
         self.assertEqual(lmb.update_function_code.call_count, 5)
         # Verify each uploaded Lambda zip contains app.py
         for call in lmb.update_function_code.call_args_list:
@@ -183,15 +188,14 @@ class TestSingleFileCloudFormation(unittest.TestCase):
             responder=lambda ev, ctx, st, data=None, rsn="": cfn_responses.append((st, data, rsn)),
         )
         self.assertEqual(cfn_responses[0][0], "SUCCESS")
-        self.assertTrue(res["EmailStatus"].startswith("PENDING"))
-        self.assertIn("Spam", res["EmailStatus"])
+        self.assertEqual(res["WelcomeEmail"], "not_confirmed_yet")
         sns.publish.assert_not_called()
 
     def test_lifecycle_delete_empties_storage_and_removes_ssm_params(self):
         builder = _load_builder()
         ns = _load_inline_lifecycle(builder.STACK_LIFECYCLE_CODE)
 
-        lmb, s3, ssm, sns = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        lmb, s3, ssm, sns, iam = MagicMock(), MagicMock(), MagicMock(), MagicMock(), MagicMock()
         # Simulate paginated S3 objects
         s3.list_objects_v2.side_effect = [
             {"Contents": [{"Key": "events/lr/1.jpg"}, {"Key": "artifacts/templates/alerts/fall_alert.txt"}], "NextContinuationToken": "t2"},
@@ -201,17 +205,24 @@ class TestSingleFileCloudFormation(unittest.TestCase):
         ssm.get_parameters_by_path.return_value = {
             "Parameters": [{"Name": f"/openfallguard/p{i}"} for i in range(12)]
         }
+        # Simulate 1 user-created credential on HomeDeviceUser that must be deleted before CFN removes the IAM user
+        iam.list_access_keys.return_value = {
+            "AccessKeyMetadata": [{"AccessKeyId": "AKIAEXAMPLE123456789"}]
+        }
 
         cfn_responses = []
         event = {
             "RequestType": "Delete",
             "ResponseURL": "https://cfn.example.com/callback",
-            "ResourceProperties": {"EventsBucketName": "my-events-bucket"},
+            "ResourceProperties": {
+                "EventsBucketName": "my-events-bucket",
+                "HomeBoxUserName": "open-fall-guard-HomeDeviceUser-ABC",
+            },
         }
         res = ns["handle_lifecycle"](
             event,
             None,
-            clients=(lmb, s3, ssm, sns),
+            clients=(lmb, s3, ssm, sns, iam),
             responder=lambda ev, ctx, st, data=None, rsn="": cfn_responses.append((st, data, rsn)),
         )
         self.assertEqual(res["status"], "deleted")
@@ -222,6 +233,11 @@ class TestSingleFileCloudFormation(unittest.TestCase):
         self.assertEqual(ssm.delete_parameters.call_count, 2)
         self.assertEqual(len(ssm.delete_parameters.call_args_list[0].kwargs["Names"]), 10)
         self.assertEqual(len(ssm.delete_parameters.call_args_list[1].kwargs["Names"]), 2)
+        iam.list_access_keys.assert_called_once_with(UserName="open-fall-guard-HomeDeviceUser-ABC")
+        iam.delete_access_key.assert_called_once_with(
+            UserName="open-fall-guard-HomeDeviceUser-ABC",
+            AccessKeyId="AKIAEXAMPLE123456789",
+        )
 
     def test_httpapi_attached_lambdas_do_not_cycle_on_ack_http_api(self):
         """Guard against SAM HttpApi <-> Lambda circular dependencies."""

@@ -34,11 +34,13 @@ Within ~15 seconds of clicking **Submit**, AWS sends a confirmation email titled
 
 ## Step 4. Check the Outputs tab
 
-Once the stack status turns green (**`CREATE_COMPLETE`**), open the **Outputs** tab:
+Once the stack status turns green (**`CREATE_COMPLETE`**), open the **Outputs** tab — you will see just 5 clean items:
 
-- **`Step1CheckEmailFirst`** & **`Step2EmailConfirmationStatus`**: Shows whether your email subscription was already **`CONFIRMED`** (welcome email sent!) or still **`PENDING`** (meaning you still need to open your Inbox/Spam folder and click *"Confirm subscription"*).
-- **`AdminAiConfigUrl`**: Click this link and sign in with your `AdminPassword` to choose your AI verification provider, alert email/chat channel, and 2-minute escalation method.
-- **`Step3HomeBoxCredentialNote`**: Explains how to create the dedicated upload **credential** for your home box in AWS IAM (attaching **`HomeDevicePutOnlyPolicyArn`**). We intentionally ask you to create and save this credential yourself rather than passing or storing it in plain text.
+- **`AdminAiConfigUrl`**: Direct link to your `/admin/ai` Settings web page.
+- **`EventsBucketName`**: Your private cloud storage name (used in your home box configuration).
+- **`Step1`**: Reminds you to check your Inbox **and Spam/Junk folder** and manually click *"Confirm subscription"* so future fall alerts and weekly digests arrive (also acts as your automatic fallback even if you later configure SMTP).
+- **`Step2`**: Open **`AdminAiConfigUrl`** and sign in with your `AdminPassword` to choose your AI verification provider, alert email/chat channel, and 2-minute escalation method.
+- **`Step3`**: Direct link to your pre-created upload-only home box account (permission already attached) — click it, click **Create** to generate a credential, and save it for your home box (never generated or shared in plain text).
 
 ## Updating to the latest version later (zero CLI)
 
@@ -52,5 +54,4 @@ Once the stack status turns green (**`CREATE_COMPLETE`**), open the **Outputs** 
 If you ever stop using OpenFallGuard and want to remove everything cleanly so nothing can ever incur charges:
 
 1. Open **CloudFormation** → select your `open-fall-guard` stack → click **Delete** → confirm **Delete**.
-2. OpenFallGuard's built-in cleanup automatically **empties your private cloud storage** and **deletes all saved `/openfallguard/*` settings & secrets** before CloudFormation removes every remaining cloud resource — zero leftover files and no *"bucket not empty"* error.
-3. *(If you also manually created the `openfallguard-home` upload account in AWS IAM, you can delete that single account in the IAM web console as well.)*
+2. OpenFallGuard's built-in cleanup automatically **empties your private cloud storage**, **deletes all saved `/openfallguard/*` settings & secrets**, and **removes any home-box credential you generated** before CloudFormation deletes every remaining cloud resource (including the upload-only IAM account) — zero leftovers and zero manual cleanup steps.
