@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-validate:
+    name: Unit Tests & CloudFormation Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full unit test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Verify single-file CloudFormation template is in sync
+        run: python3 scripts/build_cloudformation.py --check
+
+      - name: Lint SAM & CloudFormation templates (cfn-lint)
+        run: |
+          pip install --no-cache-dir cfn-lint
+          cfn-lint cloud/template.yaml cloud/cloudformation.yaml --non-zero-exit-code error
+
+  docker-build-check:
+    name: Local Home-Box Docker Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Verify local/Dockerfile builds cleanly
+        uses: docker/build-push-action@v6
+        with:
+          context: ./local
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

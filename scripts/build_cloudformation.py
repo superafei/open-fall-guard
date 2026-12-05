@@ -8,6 +8,7 @@ artifacts templates directly from GitHub; during stack Delete it empties the eve
 storage and removes runtime /openfallguard/* SSM parameters for clean 1-click removal.
 """
 
+import argparse
 from pathlib import Path
 import re
 import sys
@@ -268,7 +269,10 @@ def build_lifecycle_resources_yaml() -> str:
     )
 
 
-def generate_cloudformation_yaml(sam_text: str) -> str:
+def generate_cloudformation_yaml(sam_text: str, source_ref: str = "main") -> str:
+    clean_ref = str(source_ref or "main").strip() or "main"
+    if not re.match(r"^[A-Za-z0-9._/-]+$", clean_ref):
+        raise ValueError(f"Invalid SourceRef value: {clean_ref!r}")
     header = (
         "# AUTO-GENERATED from cloud/template.yaml via scripts/build_cloudformation.py — DO NOT EDIT BY HAND.\n"
         "# Point-and-click AWS CloudFormation template (upload directly in AWS Console -> CloudFormation -> Create stack).\n"
@@ -286,9 +290,16 @@ def generate_cloudformation_yaml(sam_text: str) -> str:
         raise ValueError("Could not locate Metadata block in cloud/template.yaml")
 
     # 2. Insert SourceRepoUrl / SourceRef / CodeSyncNonce parameters right before Globals:
+    extra_params = re.sub(
+        r"(^  SourceRef:\n    Type: String\n    Default: )main$",
+        rf"\g<1>{clean_ref}",
+        EXTRA_PARAMETERS_BLOCK,
+        count=1,
+        flags=re.MULTILINE,
+    )
     text, n_params = re.subn(
         r"^Globals:\n",
-        EXTRA_PARAMETERS_BLOCK + "\nGlobals:\n",
+        extra_params + "\nGlobals:\n",
         text,
         count=1,
         flags=re.MULTILINE,
@@ -327,19 +338,33 @@ def generate_cloudformation_yaml(sam_text: str) -> str:
 
 
 def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Generate single-file CloudFormation template from cloud/template.yaml")
+    parser.add_argument("--check", action="store_true", help="Fail if output file is out of date")
+    parser.add_argument("--source-ref", default="main", help="Default Git branch or release tag for SourceRef (default: main)")
+    parser.add_argument("--output", default=str(CFN_TEMPLATE_PATH), help="Output YAML path (default: cloud/cloudformation.yaml)")
+    args = parser.parse_args(argv)
+
     sam_text = SAM_TEMPLATE_PATH.read_text(encoding="utf-8")
-    cfn_text = generate_cloudformation_yaml(sam_text)
-    if "--check" in (argv or sys.argv[1:]):
-        existing = CFN_TEMPLATE_PATH.read_text(encoding="utf-8") if CFN_TEMPLATE_PATH.is_file() else ""
+    cfn_text = generate_cloudformation_yaml(sam_text, source_ref=args.source_ref)
+    out_path = Path(args.output)
+
+    if args.check:
+        existing = out_path.read_text(encoding="utf-8") if out_path.is_file() else ""
         if existing != cfn_text:
-            print("ERROR: cloud/cloudformation.yaml is out of date. Run: python3 scripts/build_cloudformation.py")
+            print(f"ERROR: {out_path} is out of date. Run: python3 scripts/build_cloudformation.py")
             return 1
-        print(f"OK: cloud/cloudformation.yaml is up to date (inline lifecycle code: {len(STACK_LIFECYCLE_CODE.encode('utf-8'))} bytes)")
+        print(f"OK: {out_path} is up to date (inline lifecycle code: {len(STACK_LIFECYCLE_CODE.encode('utf-8'))} bytes)")
         return 0
-    CFN_TEMPLATE_PATH.write_text(cfn_text, encoding="utf-8")
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(cfn_text, encoding="utf-8")
+    try:
+        rel_out = out_path.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        rel_out = out_path
     print(
-        f"Generated {CFN_TEMPLATE_PATH.relative_to(REPO_ROOT)} "
-        f"(inline lifecycle code: {len(STACK_LIFECYCLE_CODE.encode('utf-8'))}/{MAX_INLINE_BYTES} bytes)"
+        f"Generated {rel_out} "
+        f"(SourceRef={args.source_ref}, inline lifecycle code: {len(STACK_LIFECYCLE_CODE.encode('utf-8'))}/{MAX_INLINE_BYTES} bytes)"
     )
     return 0
 

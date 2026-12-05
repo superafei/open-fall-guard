@@ -260,6 +260,19 @@ class TestSingleFileCloudFormation(unittest.TestCase):
                     f"{fn_name} in {rel_path} must not reference AckHttpApi outside Events (causes CFN cycle)",
                 )
 
+    def test_builder_supports_tag_pinned_source_ref_and_custom_output(self):
+        import tempfile
+
+        builder = _load_builder()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = Path(tmpdir) / "openfallguard-cloudformation.yaml"
+            rc = builder.main(["--source-ref", "v0.1.0", "--output", str(out_file)])
+            self.assertEqual(rc, 0)
+            rendered = out_file.read_text(encoding="utf-8")
+            self.assertIn("  SourceRef:\n    Type: String\n    Default: v0.1.0\n", rendered)
+            # Check --check passes on the matching file
+            self.assertEqual(builder.main(["--check", "--source-ref", "v0.1.0", "--output", str(out_file)]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
