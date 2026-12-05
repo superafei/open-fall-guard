@@ -223,6 +223,27 @@ class TestSingleFileCloudFormation(unittest.TestCase):
         self.assertEqual(len(ssm.delete_parameters.call_args_list[0].kwargs["Names"]), 10)
         self.assertEqual(len(ssm.delete_parameters.call_args_list[1].kwargs["Names"]), 2)
 
+    def test_httpapi_attached_lambdas_do_not_cycle_on_ack_http_api(self):
+        """Guard against SAM HttpApi <-> Lambda circular dependencies."""
+        import re
+
+        for rel_path in ("cloud/template.yaml", "cloud/cloudformation.yaml"):
+            text = (ROOT / rel_path).read_text(encoding="utf-8")
+            for fn_name in ("AckFunction", "ConfigFunction", "HeartbeatFunction"):
+                m = re.search(
+                    rf"^  {fn_name}:\n(.*?)(?=^  [A-Za-z0-9]+:\n|^Outputs:\n|\Z)",
+                    text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(m, f"{fn_name} missing in {rel_path}")
+                block = m.group(1)
+                before_events = block.split("\n      Events:\n", 1)[0]
+                self.assertNotIn(
+                    "AckHttpApi",
+                    before_events,
+                    f"{fn_name} in {rel_path} must not reference AckHttpApi outside Events (causes CFN cycle)",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

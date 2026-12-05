@@ -2300,6 +2300,64 @@ class TestOpenFallGuardPipeline(unittest.TestCase):
         self.assertIn("https://example.execute-api.ca-central-1.amazonaws.com/prod/admin/ai", sent_emails[0]["html_body"])
         self.assertIn("please do not reply to this email", sent_emails[0]["html_body"])
 
+        # Also verify SSM-persisted admin_ai_url works when ADMIN_AI_CONFIG_URL env var is unset
+        # (and that ConfigFunction captures & persists admin_ai_url from request host + path).
+        os.environ.pop("ADMIN_AI_CONFIG_URL", None)
+        os.environ["ADMIN_PASSWORD"] = "test-admin-pw"
+        os.environ["ESCALATION_CONFIG_SSM_PARAM"] = "/openfallguard/escalation-config"
+        os.environ["ESCALATION_SECRETS_SSM_PARAM"] = "/openfallguard/escalation-secrets"
+
+        saved_ssm = {}
+
+        def fake_put_param(Name, Value, Type="String", Overwrite=True):
+            saved_ssm[Name] = Value
+            return {}
+
+        def fake_get_param(Name, WithDecryption=False):
+            if Name in saved_ssm:
+                return {"Parameter": {"Value": saved_ssm[Name]}}
+            raise RuntimeError("ParameterNotFound")
+
+        cfg_ssm = MagicMock()
+        cfg_ssm.put_parameter.side_effect = fake_put_param
+        cfg_ssm.get_parameter.side_effect = fake_get_param
+        login_resp = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai/login",
+                "requestContext": {"http": {"method": "POST", "path": "/prod/admin/ai/login"}},
+                "body": "password=test-admin-pw",
+            },
+            ssm_client=cfg_ssm,
+            now=1700000000,
+        )
+        cookie_hdr = login_resp["cookies"][0].split(";", 1)[0]
+        digest_save = config_app.handle_config_request(
+            {
+                "rawPath": "/prod/admin/ai",
+                "headers": {"host": "abc123.execute-api.ca-central-1.amazonaws.com", "cookie": cookie_hdr},
+                "requestContext": {"http": {"method": "POST", "path": "/prod/admin/ai"}},
+                "body": "form_section=digest&weekly_digest_template=concise",
+            },
+            ssm_client=cfg_ssm,
+            now=1700000010,
+        )
+        self.assertEqual(digest_save["statusCode"], 200)
+        persisted = json.loads(saved_ssm["/openfallguard/escalation-config"])
+        self.assertEqual(
+            persisted["admin_ai_url"],
+            "https://abc123.execute-api.ca-central-1.amazonaws.com/prod/admin/ai",
+        )
+
+        heartbeat_app._SSM_CACHE.clear()
+        res_from_ssm = heartbeat_app.send_weekly_digest(
+            clients=(ddb, sns, s3, cfg_ssm),
+            now=1700000100,
+        )
+        self.assertIn(
+            "https://abc123.execute-api.ca-central-1.amazonaws.com/prod/admin/ai",
+            res_from_ssm["message"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

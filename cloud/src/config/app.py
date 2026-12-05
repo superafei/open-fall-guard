@@ -221,6 +221,7 @@ def _load_current_escalation_config(ssm_client, config_param: str) -> dict:
             "pushover_channel1_normal": bool(data.get("pushover_channel1_normal", True)),
             "telegram_chat_id": str(data.get("telegram_chat_id", "")).strip(),
             "weekly_digest_template": str(data.get("weekly_digest_template", "concise")).strip() or "concise",
+            "admin_ai_url": str(data.get("admin_ai_url", "")).strip(),
         }
     env_phone = os.environ.get("EMERGENCY_PHONE_NUMBER", "").strip()
     env_provider = os.environ.get("VOICE_PROVIDER", "aws").strip().lower() or "aws"
@@ -246,6 +247,7 @@ def _load_current_escalation_config(ssm_client, config_param: str) -> dict:
         "pushover_channel1_normal": True,
         "telegram_chat_id": env_tg,
         "weekly_digest_template": os.environ.get("WEEKLY_DIGEST_TEMPLATE", "concise").strip() or "concise",
+        "admin_ai_url": "",
     }
 
 
@@ -732,6 +734,21 @@ def _render_config_page(
     )
 
 
+def _extract_admin_url(payload: dict, base_path: str) -> str:
+    headers = payload.get("headers") or {}
+    host = ""
+    for k, v in headers.items():
+        if str(k).lower() == "host" and str(v or "").strip():
+            host = str(v).strip()
+            break
+    if not host:
+        host = str((payload.get("requestContext") or {}).get("domainName") or "").strip()
+    if not host or any(ch.isspace() or ch in "/\\<>\"" for ch in host):
+        return ""
+    path = base_path if base_path.startswith("/") else f"/{base_path}"
+    return f"https://{host}{path}"
+
+
 def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_send=None, http_post=None) -> dict:
     payload = event or {}
     expected_password = os.environ.get("ADMIN_PASSWORD", "").strip()
@@ -753,6 +770,7 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_se
     raw_path = str(payload.get("rawPath") or http_ctx.get("path") or "/admin/ai").rstrip("/")
     idx = raw_path.rfind("/admin/ai")
     base_path = raw_path[: idx + len("/admin/ai")] if idx != -1 else "/admin/ai"
+    detected_admin_url = _extract_admin_url(payload, base_path)
 
     ts = int(time.time()) if now is None else int(now)
 
@@ -1050,7 +1068,12 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_se
                         error_msg="Weekly Digest Template name may only contain letters, digits, underscores, and hyphens.",
                     ),
                 )
-            updated_esc = {**current_esc_cfg, "weekly_digest_template": digest_tpl, "updated_at": ts}
+            updated_esc = {
+                **current_esc_cfg,
+                "weekly_digest_template": digest_tpl,
+                "admin_ai_url": detected_admin_url or current_esc_cfg.get("admin_ai_url", ""),
+                "updated_at": ts,
+            }
             ssm.put_parameter(
                 Name=esc_config_param,
                 Value=json.dumps(updated_esc, ensure_ascii=False),
@@ -1150,6 +1173,7 @@ def handle_config_request(event: dict, ssm_client=None, now: int = None, smtp_se
                 "pushover_channel1_normal": po_ch1_normal,
                 "telegram_chat_id": tg_chat_id,
                 "weekly_digest_template": digest_tpl,
+                "admin_ai_url": detected_admin_url or current_esc_cfg.get("admin_ai_url", ""),
             }
 
             merged_secrets = dict(existing_secrets)

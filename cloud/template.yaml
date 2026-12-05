@@ -393,7 +393,6 @@ Resources:
           EVENTS_BUCKET: !Sub "${AWS::StackName}-events-${AWS::AccountId}-${AWS::Region}"
           ALERT_TOPIC_ARN: !Ref AlertTopic
           ALERT_EMAIL: !Ref AlertEmail
-          ADMIN_AI_CONFIG_URL: !Sub "https://${AckHttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod/admin/ai"
           ESCALATION_CONFIG_SSM_PARAM: /openfallguard/escalation-config
           ESCALATION_SECRETS_SSM_PARAM: /openfallguard/escalation-secrets
           HEARTBEAT_API_KEY: !Ref HeartbeatApiKey

@@ -838,10 +838,10 @@ def send_weekly_digest(
     req_fn = http_request or _default_http_request
     get_fn = http_get or _default_http_get
 
+    esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
     if template_name is not None:
         selected = str(template_name).strip()
     else:
-        esc_cfg = _load_ssm_json(ssm_client, os.environ.get("ESCALATION_CONFIG_SSM_PARAM", ""))
         if "weekly_digest_template" in esc_cfg:
             selected = str(esc_cfg.get("weekly_digest_template") or "").strip()
         else:
@@ -970,7 +970,7 @@ def send_weekly_digest(
             + "".join(check_rows)
         )
 
-    admin_url = os.environ.get("ADMIN_AI_CONFIG_URL", "").strip()
+    admin_url = os.environ.get("ADMIN_AI_CONFIG_URL", "").strip() or str(esc_cfg.get("admin_ai_url", "")).strip()
     admin_link_html = ""
     if admin_url:
         settings_line = f"Manage settings & notification channels: {admin_url}"
