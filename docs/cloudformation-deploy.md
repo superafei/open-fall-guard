@@ -4,7 +4,7 @@
 
 > **Disclaimer**: OpenFallGuard is an auxiliary home safety prototype only — **NOT a medical device**, and must never replace professional care or emergency services (911).
 
-You do **not** need to install AWS CLI, AWS SAM CLI, Git, or type a single command to set up the cloud part of OpenFallGuard. Everything runs inside the AWS web console using one single template file (`cloud/cloudformation.yaml`), works in **any AWS region**, and supports **one-click full cleanup** when you no longer need it.
+You do **not** need to install AWS CLI, AWS SAM CLI, Git, or type a single command to set up the **cloud part** of OpenFallGuard (starting your local home box later still takes a few commands). Everything on AWS runs inside the web console using one template file (`cloud/cloudformation.yaml`), works in **any AWS region**, and includes built-in cleanup when you delete the stack.
 
 ## Step 1. Download the single template file
 
@@ -40,7 +40,7 @@ Once the stack status turns green (**`CREATE_COMPLETE`**), open the **Outputs** 
 - **`EventsBucketName`**: Your private cloud storage name (used in your home box configuration).
 - **`Step1`**: Reminds you to check your Inbox **and Spam/Junk folder** and manually click *"Confirm subscription"* so future fall alerts and weekly digests arrive (also acts as your automatic fallback even if you later configure SMTP).
 - **`Step2`**: Open **`AdminAiConfigUrl`** and sign in with your `AdminPassword` to choose your AI verification provider, alert email/chat channel, and 2-minute escalation method.
-- **`Step3`**: Direct link to your pre-created upload-only home box account (permission already attached) — click it, click **Create** to generate a credential, and save it for your home box (never generated or shared in plain text).
+- **`Step3`**: Direct link to your pre-created upload-only home box account (permission already attached). Credentials are never placed into CloudFormation outputs or emails — open this link, click **Create** to generate your credential, save it securely, and configure it in `local/.env`.
 
 ## Updating to the latest version later (zero CLI)
 
@@ -49,9 +49,10 @@ Once the stack status turns green (**`CREATE_COMPLETE`**), open the **Outputs** 
 3. Change **`CodeSyncNonce`** from `1` to `2` (or set **`SourceRef`** to a new release tag).
 4. Click **Next** → **Next** → check the acknowledgement boxes → click **Submit**. Your cloud functions and templates will automatically refresh from GitHub.
 
-## One-Click Full Uninstall (clean up all cloud resources)
+## Deleting the Cloud Stack (Built-In Cleanup)
 
-If you ever stop using OpenFallGuard and want to remove everything cleanly so nothing can ever incur charges:
+If you ever stop using OpenFallGuard and want to remove the cloud resources:
 
 1. Open **CloudFormation** → select your `open-fall-guard` stack → click **Delete** → confirm **Delete**.
-2. OpenFallGuard's built-in cleanup automatically **empties your private cloud storage**, **deletes all saved `/openfallguard/*` settings & secrets**, and **removes any home-box credential you generated** before CloudFormation deletes every remaining cloud resource (including the upload-only IAM account) — zero leftovers and zero manual cleanup steps.
+2. During stack deletion, OpenFallGuard's built-in cleanup attempts to **empty your private cloud storage**, **remove saved `/openfallguard/*` settings & secrets**, and **delete upload credentials on the home-box IAM account** before CloudFormation removes the remaining resources.
+3. After a few minutes, check the CloudFormation console to confirm the stack was deleted successfully.

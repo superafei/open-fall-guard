@@ -10,11 +10,12 @@ Practical, step-by-step How-To guides for setting up and running OpenFallGuard.
 
 | Guide | What it covers |
 |---|---|
-| [Zero-CLI AWS Deployment via CloudFormation](cloudformation-deploy.md) | Point-and-click deployment in the AWS web console using one single file (`cloud/cloudformation.yaml`) — zero CLI tools, works in any AWS region, and supports 1-click full cleanup on Delete. |
+| [Browser-Based AWS Cloud Deployment via CloudFormation](cloudformation-deploy.md) | Deploy the cloud stack in the AWS web console using one template file (`cloud/cloudformation.yaml`) — no CLI tools needed for AWS setup, works in any region, and includes built-in cleanup on stack deletion. |
 
 ## References
 
 - [Main README](../README.md) — Architecture overview, monthly cost (~US$1–2), and quickstart.
 - [Artifacts Guide](../artifacts/README.md) — Customize AI prompts, alert/HTML email templates, weekly digests, local screening rules (`artifacts/rules/local_screening.json`), and AI reference photos.
 - [AI Reference Images Guide](../artifacts/reference_images/README.md) — How to add room baseline photos and manage false-positive feedback images.
+- [Contributing Guide](../CONTRIBUTING.md) — Developer setup, SAM CLI deploy, unit tests, and PR guidelines.
 - [Changelog](../CHANGELOG.md) — Notable changes and upgrade notes.

@@ -10,11 +10,12 @@
 
 | 指南 | 内容说明 |
 |---|---|
-| [通过 AWS CloudFormation 纯鼠标零命令行部署](cloudformation-deploy.zh-CN.md) | 在 AWS 网页控制台上传 1 个模板文件（`cloud/cloudformation.yaml`）即可点鼠标完成部署——零命令行、全球任意区域可用，支持在网页点 Delete 一键彻底清空全部资源。 |
+| [通过 AWS CloudFormation 网页部署云端](cloudformation-deploy.zh-CN.md) | 在 AWS 网页控制台上传 1 个模板文件（`cloud/cloudformation.yaml`）即可完成云端部署——云端无需命令行、全球任意区域可用，删除堆栈时内置自动清理逻辑。 |
 
 ## 相关参考文档
 
 - [项目主页 README](../README.zh-CN.md) — 架构原理、预计月费（约 1–2 美元）与快速开始。
 - [Artifacts 资源目录说明](../artifacts/README.zh-CN.md) — 自定义 AI 提示词、告警/富文本 HTML 邮件模板、每周健康简报、本地初筛规则（`artifacts/rules/local_screening.json`）与参考图。
 - [AI 参考图放置指南](../artifacts/reference_images/README.zh-CN.md) — 如何为每个房间添加基准图与管理误报反馈图。
+- [贡献者指南 CONTRIBUTING](../CONTRIBUTING.md) — 开发者环境、SAM CLI 部署、单元测试与 PR 规范。
 - [变更记录 CHANGELOG](../CHANGELOG.md) — 近期功能更新与升级说明。
