@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.env
+*.onnx
+*.pt
+*.jpg
+*.jpeg
+*.png
+*.mp4
+*.mkv
+*.avi
+debug*/

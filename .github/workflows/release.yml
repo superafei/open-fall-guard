@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
     inputs:
       tag:
@@ -19,7 +20,19 @@ jobs:
   verify:
     name: Run Tests & Template Checks
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
+      - name: Determine & validate release tag
+        id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "ERROR: Release tag '${TAG}' must follow semantic versioning (e.g. v0.1.0 or v0.1.0-rc.1)."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -47,16 +60,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Determine release tag
-        id: meta
-        run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Generate tag-pinned CloudFormation template
         run: |
           python3 scripts/build_cloudformation.py \
-            --source-ref "${{ steps.meta.outputs.tag }}" \
+            --source-ref "${{ needs.verify.outputs.tag }}" \
             --output dist/openfallguard-cloudformation.yaml
           sha256sum dist/openfallguard-cloudformation.yaml > dist/openfallguard-cloudformation.yaml.sha256
 
@@ -68,7 +75,7 @@ jobs:
       - name: Attach CloudFormation template to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.verify.outputs.tag }}
           generate_release_notes: true
           files: |
             dist/openfallguard-cloudformation.yaml
@@ -100,11 +107,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/open-fall-guard-local
+          flavor: |
+            latest=auto
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ inputs.tag != '' && !contains(inputs.tag, '-') }}
 
       - name: Build and push multi-arch Docker image (with bundled ONNX model)
         uses: docker/build-push-action@v6
