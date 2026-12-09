@@ -4,43 +4,59 @@
 
 > **重要声明**：OpenFallGuard 仅作为辅助性居家安全原型，**不是医疗器械**，绝不能替代专业护理、人工看护或紧急电话（911）。
 
-OpenFallGuard 的**云端部分**不需要安装 AWS CLI、AWS SAM CLI 或 Git，也不需要敲任何命令（之后启动家里的小主机仍需按指南运行几条命令）。只需要下载 1 个模板文件（`cloud/cloudformation.yaml`），在 AWS 网页控制台上传即可部署——支持**全球任意 AWS 区域**，并在删除堆栈时内置了自动清理逻辑。
+OpenFallGuard 的**云端部分**不需要安装 AWS CLI、AWS SAM CLI 或 Git，也不需要敲任何命令（之后启动家里的小主机仍需按指南运行几条命令）。只需要下载 1 个模板文件（`openfallguard-cloudformation.yaml`），在 AWS 网页控制台上传即可部署——支持**全球任意 AWS 区域**，并在删除堆栈时内置了自动清理逻辑。
 
 ## 第 1 步：下载单文件模板
 
-右键另存为下载 [`cloud/cloudformation.yaml`](https://raw.githubusercontent.com/superafei/open-fall-guard/main/cloud/cloudformation.yaml)（保存为 `cloudformation.yaml`）。
+点击直接下载最新正式版模板：[**`openfallguard-cloudformation.yaml`**](https://github.com/superafei/open-fall-guard/releases/latest/download/openfallguard-cloudformation.yaml)（每个正式版已自动将 `SourceRef` 锁定到对应发布标签）。
 
 ## 第 2 步：在 AWS 网页上传模板并创建
 
 1. 浏览器登录 [AWS 管理控制台](https://console.aws.amazon.com/)。
-2. 在**右上角区域选择器**选中 **`Canada (Central) ca-central-1`**（或你偏好的任意区域）。
+2. 在**右上角区域选择器**选中 **`Canada (Central) ca-central-1`**（或你偏好的任意标准 AWS 区域）。
 3. 在顶部搜索栏输入 **CloudFormation** 并点开。
 4. 点击 **Create stack（创建堆栈）** → **With new resources (standard)**。
-5. 在 *Specify template* 处选择 **Upload a template file（上传模板文件）** → 选中刚下载的 `cloudformation.yaml` → 点击 **Next**。
+5. 在 *Specify template* 处选择 **Upload a template file（上传模板文件）** → 选中刚下载的 `openfallguard-cloudformation.yaml` → 点击 **Next**。
+
+<!-- SCREENSHOT: docs/images/cfn-upload-template.png -->
+
 6. 填入 Stack name（例如 `open-fall-guard`）。
 7. 在最顶部的 **1. Required Settings** 里，**只需要填这 2 格**：
    - **`AlertEmail`**：接收告警和每周健康简报的邮箱；
    - **`AdminPassword`**：你自己设定的强密码（用于登录后续的 `/admin/ai` 设置网页）。
    - *（下面其他参数全部保持默认即可，AI 模型、邮箱、Pushover 或电话升级都会在部署好之后的 `/admin/ai` 网页里可视化配置。）*
+
+<!-- SCREENSHOT: docs/images/cfn-parameters.png -->
+
 8. 连续点击 **Next** → **Next**。
 9. 滚到确认页最底部，勾选 **两个权限确认复选框**（IAM 资源与 `CAPABILITY_AUTO_EXPAND`），点击 **Submit（提交）**。
 
+<!-- SCREENSHOT: docs/images/cfn-acknowledge-submit.png -->
+
 ## 第 3 步：去邮箱手动点一下订阅确认（记得看垃圾箱！）
 
-点击 **Submit** 后大约 15 秒，AWS 会给你的 `AlertEmail` 发一封标题为 **“AWS Notification - Subscription Confirmation”** 的确认邮件。
+点击 **Submit** 后不久，AWS 会给你的 `AlertEmail` 发一封标题为 **“AWS Notification - Subscription Confirmation”** 的确认邮件。
 
 - **请立刻查看你的收件箱和垃圾箱（Spam / Junk）**，打开邮件并**手动点击 “Confirm subscription”**；
-- 只有你显性点过确认之后，才能收到后续的告警邮件和部署完成欢迎邮件（如果在建栈这 2–3 分钟内就点完确认，建栈结束瞬间就能直接收到带配置指引的欢迎邮件）。
+- 只有手动点过确认之后，AWS SNS 邮件提醒才会生效（即使你后面配置了自己的 SMTP，它也会继续作为自动兜底通道）。
+
+<!-- SCREENSHOT: docs/images/sns-confirm-email.png -->
 
 ## 第 4 步：查看 Outputs（输出）页
 
 等堆栈状态变成绿色 **`CREATE_COMPLETE`** 后，切到 **Outputs** 标签页，里面只保留最精简的 5 项：
 
+<!-- SCREENSHOT: docs/images/cfn-outputs.png -->
+
 - **`AdminAiConfigUrl`**：点开即可进入你的 `/admin/ai` 设置网页。
-- **`EventsBucketName`**：家用小主机配置时要填的云端私有存储名。
+- **`EventsBucketName`**：家用小主机配置 `S3_BUCKET` 时要填的云端私有存储名。
 - **`Step1`**：提醒检查收件箱**和垃圾箱（Spam / Junk）**并手动点击 *"Confirm subscription"*，激活后续告警与周报邮件（即使后续配了 SMTP，它也会作为自动兜底通道）。
-- **`Step2`**：打开上面的 **`AdminAiConfigUrl`** 并用 `AdminPassword` 登录，配置 AI 模型、通知通道和 2 分钟升级方式。
-- **`Step3`**：直达已为你建好并绑好仅上传权限的小主机 IAM 账号页面。凭证不会放进 CloudFormation 输出或邮件中；点开后点击 **Create** 生成并安全保存你的 **credential**，再按小主机指南配置到 `local/.env`。
+- **`Step2`**：打开上面的 **`AdminAiConfigUrl`** 并用 `AdminPassword` 登录，配置 AI 模型、通知通道和 2 分钟升级方式。详见 [**通知与升级通道配置指南**](channels-setup.zh-CN.md)。
+- **`Step3`**：直达已为你建好并绑好仅上传权限的小主机 IAM 账号页面。凭证不会放进 CloudFormation 输出或邮件中；点开后点击 **Create** 生成并安全保存你的 **credential**，再按 [**家用小主机与摄像头配置指南**](home-box-setup.zh-CN.md) 配置到 `.env`。
+
+<!-- SCREENSHOT: docs/images/iam-create-credential.png -->
+
+> **AWS 控制台小提醒（区域切换）**：AWS IAM 属于全局服务（Global）。从 IAM 页面切回 CloudFormation 时，控制台有时会自动跳回其他区域（例如美西）。回到 CloudFormation 时记得核对右上角区域是否仍是刚才建栈的区域。
 
 ## 后续一键更新到最新版（同样零命令行）
 

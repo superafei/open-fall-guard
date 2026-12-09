@@ -10,7 +10,9 @@
 
 | 指南 | 内容说明 |
 |---|---|
-| [通过 AWS CloudFormation 网页部署云端](cloudformation-deploy.zh-CN.md) | 在 AWS 网页控制台上传 1 个模板文件（`cloud/cloudformation.yaml`）即可完成云端部署——云端无需命令行、全球任意区域可用，删除堆栈时内置自动清理逻辑。 |
+| [通过 AWS CloudFormation 网页部署云端](cloudformation-deploy.zh-CN.md) | 在 AWS 网页控制台上传 1 个正式版模板（`openfallguard-cloudformation.yaml`）即可完成云端部署——云端无需命令行、全球任意区域可用，删除堆栈时内置自动清理逻辑。 |
+| [通知与升级通道配置指南](channels-setup.zh-CN.md) | 手把手配置 Gmail / 163 / QQ / iCloud 富文本 SMTP 邮件、AWS SNS 兜底订阅、Telegram 家庭群、Twilio Voice 自动电话（含北美号码与试用/付费说明）、Pushover 紧急推送与 AWS 语音外呼。 |
+| [家用小主机与 RTSP 摄像头配置指南](home-box-setup.zh-CN.md) | Tapo / Reolink 摄像头开启 RTSP 与路由器断外网、直接拉取 GHCR 预构建双架构 Docker 镜像（或 `./start.sh`）、无摄像头本地视频测试与常见问题排查。 |
 
 ## 相关参考文档
 

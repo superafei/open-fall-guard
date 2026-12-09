@@ -10,7 +10,9 @@ Practical, step-by-step How-To guides for setting up and running OpenFallGuard.
 
 | Guide | What it covers |
 |---|---|
-| [Browser-Based AWS Cloud Deployment via CloudFormation](cloudformation-deploy.md) | Deploy the cloud stack in the AWS web console using one template file (`cloud/cloudformation.yaml`) — no CLI tools needed for AWS setup, works in any region, and includes built-in cleanup on stack deletion. |
+| [Browser-Based AWS Cloud Deployment via CloudFormation](cloudformation-deploy.md) | Deploy the cloud stack in the AWS web console using one release template (`openfallguard-cloudformation.yaml`) — no CLI tools needed for AWS setup, works in any region, and includes built-in cleanup on stack deletion. |
+| [Notification & Escalation Channels Setup Guide](channels-setup.md) | Step-by-step setup for Gmail / 163 / QQ / iCloud SMTP rich HTML email, AWS SNS fallback, Telegram family group, Twilio Voice (Canada / North America), Pushover Emergency, and AWS Voice. |
+| [Home Box & RTSP Camera Setup Guide](home-box-setup.md) | Enabling RTSP on Tapo / Reolink cameras, blocking camera internet access on your router, running the pre-built multi-arch GHCR Docker image (or `./start.sh`), offline video testing, and troubleshooting. |
 
 ## References
 
