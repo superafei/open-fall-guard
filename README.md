@@ -2,144 +2,132 @@
 
 **English** | [中文](README.zh-CN.md)
 
-> **IMPORTANT DISCLAIMER**: This open-source project is an **auxiliary home safety prototype**, **NOT a medical device**. It cannot guarantee 100% detection accuracy or zero missed alerts, and must **never** replace professional medical care, human supervision, or emergency services (911).
+> **Disclaimer**: OpenFallGuard is an **auxiliary home safety prototype**, **NOT a medical device**. It cannot guarantee 100% detection accuracy or zero missed alerts, and must **never** replace professional medical care, human supervision, or emergency services (911).
 
-A self-hosted, privacy-first **DIY fall alert** for an elderly family member living at home — built so you are **not woken up by daily false alarms**, costs **~US$1–2/month**, and lets you **deploy the cloud stack in the AWS web console without any command-line tools** (starting your local home box still takes a few copy-paste commands).
+A self-hosted, privacy-first **senior fall-detection & escalating alert system** built on a two-stage **Local ONNX + AWS Serverless Multimodal AI** pipeline — designed to eliminate daily false alarms at **~US$1–2/month**.
 
 ---
 
-## Why OpenFallGuard?
-
-Most camera fall detectors cry wolf: lying on the sofa, bending down, or a pet on the floor all trigger false alarms until families stop paying attention.
-
-OpenFallGuard uses **two passes**:
-
-1. **Home box screening (local)**: A lightweight program (~9 MB ONNX model, runs on a mini PC or Raspberry Pi) watches your home camera over LAN and only picks out moments where someone may be on the floor. Video is never streamed to the cloud.
-2. **Cloud AI verification (Primary + optional Backup)**: Looks at a short **3-photo sequence** (1.5s apart) plus your room reference photos to decide if it is a real fall. Works with any **OpenAI-compatible vision API** or **Amazon Bedrock**. If not a fall, **all 3 photos are deleted immediately** and nobody is bothered.
-3. **Instant alert → 2-minute escalation**:
-   - **Channel 1 (Instant)**: Rich HTML Email with inline photos (your own SMTP mailbox, with automatic AWS SNS fallback), Plain-Text Email (AWS SNS), or Telegram family group (plus optional free Pushover Normal push).
-   - **Bot-safe confirmation page**: Tap **Confirm** (cancels calls) or **False Positive** (cancels calls and optionally saves that snapshot to your private reference folder to help the AI recognize similar non-fall scenes).
-   - **Channel 2 (If nobody responds in 2 min)**: Automated phone call (**Twilio Voice** or **AWS Voice**) *or* **Pushover Emergency** (bypasses silent mode), then alerts a backup family contact after another 2 minutes.
-4. **Peace-of-mind monitoring**: Optional **offline heartbeat alerts** (if the home box loses power/internet > 60 min) and a **Weekly Health Digest** with automatic service/balance checks.
-
-## How it works
+## Architecture & Design Highlights
 
 ```text
- Your camera (Tapo / Reolink, internet blocked at the router)
-        |  RTSP video over home LAN only
-        v
- Home box (N100 mini PC / Raspberry Pi 5 / macOS / Docker)
-        |-- every 15 min (optional) --> heartbeat ping (alerts if offline > 60 min)
-        |
-        |  "someone may be on the floor" for 3+ seconds
-        v   uploads 3 chronological photos (1.5s apart)
- AWS Cloud (serverless — pay only when something happens)
-   |
-   +-- Cloud AI checks the 3 photos (+ your reference photos)
-   |     +-- Not a fall  -->  all 3 photos deleted immediately, no alert
-   |     +-- Real fall   -->  Channel 1 instant alert (Email w/ photos, SNS, or Telegram)
-   |                               |
-   |         tap "Confirm" or "False Positive" within 2 min --> all escalations cancelled
-   |         nobody responds                                --> Channel 2 escalation
-   |                                                            (Phone call OR Pushover Emergency)
-   |         still no response after +2 min                 --> backup family contact
-   |
-   +-- Every Sunday --> Weekly Health Digest + service/billing health check
+RTSP Camera (LAN-only, internet blocked at router)
+  │
+  ▼  local/ (Python 3.12 + ONNX Runtime yolov10n ~9 MB, Docker or native)
+Home Box ──[optional 15m ping]──► API Gateway ──► HeartbeatFunction (EventBridge 15m offline / Sun weekly digest)
+  │
+  │  3-frame burst (1.5s apart): *_1.jpeg, *_2.jpeg, then *_3.jpg (triggers S3 once)
+  ▼
+S3 EventsBucket (events/ 24h TTL) ──► VerifyFunction (Bedrock / OpenAI-compatible + optional backup failover)
+                                         ├── Not a fall ──► Delete all 3 frames immediately
+                                         └── Confirmed  ──► DynamoDB (EventsTable)
+                                                              ├── Channel 1: HTML Email (SMTP w/ SNS fallback) / Telegram / Webhook
+                                                              ├── API Gateway ──► AckFunction (GET view / POST Confirm or False Positive)
+                                                              └── Step Functions (wait 120s + 120s) ──► EscalateFunction
+                                                                    (Twilio Voice / AWS Voice / Pushover Emergency → Backup contact)
+
+ConfigFunction (/admin/ai) ──► AWS SSM Parameter Store (Standard SecureString, $0/mo, 60s TTL cache in all Lambdas)
 ```
 
-*(Why require clicking a button on the confirmation page? Apple Mail, Gmail, and Outlook automatically prefetch links and images to scan them — requiring a manual button press guarantees email scanners can never silently cancel an emergency call.)*
+- **Two-stage filtering**: A ~9 MB local ONNX model screens LAN RTSP streams continuously (`DwellTracker` + per-device thresholds in `artifacts/rules/local_screening.json`). Video never leaves the home; only 3 chronological frames are uploaded on suspected floor posture for multimodal AI verification with room reference photos.
+- **Single-trigger multi-frame burst**: Earlier frames upload as `.jpeg` and the final frame uploads last as `.jpg` with `burst-keys` metadata so S3's `.jpg` event invokes `VerifyFunction` **once** after all frames exist.
+- **Bot-safe confirmation & feedback loop**: `GET /events/{id}` never mutates state (preventing Apple Mail / Gmail / Outlook link scanners from cancelling calls). Only an explicit `POST` cancels escalation: **Confirm** or **False Positive** (which optionally archives the snapshot to `artifacts/reference_images/false-positives/` for future AI prompts).
+- **Zero-idle-cost runtime config & failover**: AI providers (`openai` standard API / `bedrock`, optional backup failover), notification channels, wait timers, and secrets live in `$0/mo` KMS-encrypted **SSM Parameter Store** via `/admin/ai` and hot-reload across all Lambdas within 60 seconds.
+- **Testable offline**: All Lambda and local watcher unit tests run with Python's standard library via injectable AWS/HTTP/SMTP clients — zero AWS credentials or external services required.
 
-## What you need & expected cost
+---
 
-| Item | Notes |
+## Repository Layout
+
+```text
+open-fall-guard/
+├── local/                        # Home box watcher (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat, Dockerfile, start.sh)
+├── cloud/
+│   ├── template.yaml             # Canonical AWS SAM template
+│   ├── cloudformation.yaml       # Auto-generated single-file CloudFormation release template (do not edit by hand)
+│   ├── samconfig.toml.example    # Minimal SAM deploy config
+│   └── src/
+│       ├── verify/app.py         # S3 trigger → refs + burst AI (primary/backup) → SMTP/SNS/Telegram/Webhook + SFN
+│       ├── ack/app.py            # GET multi-frame confirmation page / POST Confirm or False Positive
+│       ├── config/app.py         # Password-protected /admin/ai Web UI → SSM SecureString + test triggers
+│       ├── escalate/app.py       # Two-stage primary/backup escalation (Twilio Voice, AWS Voice, Pushover, SNS fallback)
+│       └── heartbeat/app.py      # Device heartbeat, 15m offline check, Sunday weekly digest + service health probes
+├── artifacts/                    # Live-overridable rules, prompts, alert/HTML email/digest templates & reference images
+├── scripts/
+│   ├── build_cloudformation.py   # Compiles cloud/template.yaml → cloud/cloudformation.yaml
+│   ├── sync_artifacts.sh         # Syncs artifacts/ to S3 without redeploying SAM
+│   └── eval_prompt.py            # Offline batch vision prompt evaluation harness
+├── tests/                        # Offline unit tests (tests/cloud/* and tests/local/*)
+└── docs/                         # Bilingual end-user setup guides (CloudFormation, Channels, Home Box)
+```
+
+---
+
+## Quick Start
+
+### 1. Developers & Contributors (Clone, Test, SAM Deploy)
+
+```bash
+git clone https://github.com/superafei/open-fall-guard.git
+cd open-fall-guard
+
+# Run the full offline unit test suite (stdlib only, no AWS account needed)
+python3 -m unittest discover -s tests -v
+```
+
+- **Test local screening without a camera**:
+  ```bash
+  cd local
+  ./start.sh --test-video sample_fall.mp4   # add --upload to trigger cloud, or --save-dir /tmp/debug
+  ```
+- **Deploy cloud via AWS SAM CLI**:
+  ```bash
+  cd cloud && cp samconfig.toml.example samconfig.toml   # fill AlertEmail & AdminPassword
+  sam build && sam deploy
+  ```
+- **Sync prompt/template/reference overrides to S3**: `./scripts/sync_artifacts.sh <EventsBucketName>`
+- **Regenerate single-file CloudFormation after editing `cloud/template.yaml` or `cloud/src/`**:
+  `python3 scripts/build_cloudformation.py && python3 scripts/build_cloudformation.py --check`
+- **Evaluate prompt changes offline**: `python3 scripts/eval_prompt.py --help`
+
+See [**CONTRIBUTING.md**](CONTRIBUTING.md) for the full SAM parameter reference, template sync invariants, and PR workflow, and [**AGENTS.md**](AGENTS.md) for architectural decisions and coding rules.
+
+### 2. Direct Deployment (Release Artifacts, No Local Build)
+
+If you just want to run the latest release without cloning or installing SAM CLI:
+
+1. **Cloud**: Download [`openfallguard-cloudformation.yaml`](https://github.com/superafei/open-fall-guard/releases/latest/download/openfallguard-cloudformation.yaml), upload it in **AWS CloudFormation → Create stack** (`AlertEmail` + `AdminPassword`), confirm the AWS SNS subscription email, and create the home-box upload credential from the `Step3` output link.
+2. **Settings**: Open `AdminAiConfigUrl` from CloudFormation **Outputs** to configure your AI provider (OpenAI-compatible or Bedrock), Channel 1 (SMTP HTML Email / SNS / Telegram), Channel 2 (Twilio Voice / AWS Voice / Pushover Emergency), and run the built-in test buttons.
+3. **Home Box**: Run the multi-arch GHCR image (`linux/amd64` & `linux/arm64`, ONNX model bundled):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/local/.env.example -o .env
+   # Edit .env with your 6 required values
+   docker run -d --name openfallguard-local --restart unless-stopped \
+     --log-opt max-size=10m --log-opt max-file=3 --env-file .env \
+     ghcr.io/superafei/open-fall-guard-local:latest
+   ```
+
+Step-by-step screenshots, channel setup, and stack cleanup instructions live in [**docs/README.md**](docs/README.md).
+
+---
+
+## Cost, Privacy & Limitations
+
+- **Cost (~US$1–2/month)**: Pay-per-request AWS serverless (Lambda, DynamoDB, S3, Step Functions, EventBridge) + `$0/mo` SSM `SecureString`; AI verification costs a fraction of a cent per trigger. Optional escalation: Pushover is a one-time app purchase; Twilio / AWS Voice adds a small monthly number rental + per-minute fee.
+- **Privacy**: LAN-only RTSP video; non-fall frames deleted immediately; confirmed frames expire in 24 hours; zero PII, secrets, phone numbers, or camera credentials in logs.
+- **Limitations**: Cloud alerts depend on home power and internet (enable the optional 15-minute heartbeat for 60-minute offline alerts). Test thoroughly in your own environment before relying on it.
+
+---
+
+## Documentation & Links
+
+| Document | Audience & Scope |
 |---|---|
-| An inexpensive **RTSP camera** | Tapo / Reolink work great. Enable RTSP in the camera app and block its internet access at your router. |
-| An always-on **home box** | N100 mini PC, Raspberry Pi 5, or any small Linux / macOS / Docker machine at home. |
-| An **AWS account** | Works in **any AWS region** (recommended: `ca-central-1` for Canadian data residency). |
-
-**Expected monthly cost: ~US$1–2/month** (serverless, nothing idle-billed):
-- **Settings & secrets storage (AWS SSM Parameter Store)**: **US$0.00/month** (KMS-encrypted).
-- **Email (SMTP / AWS SNS), Telegram, Weekly Health Digest, Heartbeat**: **US$0.00–$0.01/month**.
-- **AI verification**: a fraction of a cent per suspected event.
-- **Optional escalation**: Pushover Emergency is a small one-time app purchase (best on iOS & Google-Push Android); Twilio / AWS Voice adds a small monthly phone number rental + per-minute call fee.
-- *Tip: Set a US$5/month AWS Budget alert so there are never any surprises.*
-
----
-
-## Quickstart (Point & Click Cloud Setup)
-
-### Step 1. Deploy the cloud in your browser (zero CLI)
-
-1. Download the single template file: **[`cloud/cloudformation.yaml`](https://raw.githubusercontent.com/superafei/open-fall-guard/main/cloud/cloudformation.yaml)** (right-click → *Save Link As...*).
-2. Open **AWS Console → CloudFormation → Create stack → Upload a template file**, select `cloudformation.yaml`, and fill in **only 2 fields**:
-   - **`AlertEmail`**: your email address for alerts and weekly digests.
-   - **`AdminPassword`**: a strong password to protect your Settings web page.
-3. Check the two acknowledgement boxes at the bottom and click **Submit**.
-4. **Confirm your email right away**: check your **Inbox AND Spam/Junk folder** for *"AWS Notification - Subscription Confirmation"* and manually click **Confirm subscription** (required for AWS SNS alerts and as your automatic fallback even if you configure SMTP later).
-
-> Want click-by-click screenshots and update instructions? See the [**CloudFormation Point-and-Click Guide**](docs/cloudformation-deploy.md).
-
-### Step 2. Configure AI & notification channels in the Web UI
-
-When the stack finishes (**`CREATE_COMPLETE`**), open the **Outputs** tab and click **`AdminAiConfigUrl`** (sign in with your `AdminPassword`). Changes take effect within 60 seconds — **no redeploy needed**:
-
-1. **AI Verification Providers**: Enter your OpenAI-compatible Base URL, Model Name & API Key — or select **Amazon Bedrock** (uses your AWS IAM role automatically). Backup failover is optional.
-2. **Channels**:
-   - **Channel 1 (Instant)**: Keep default **AWS SNS**, switch to **Rich HTML Email (SMTP)** (built-in Gmail / 163 / QQ / iCloud / Yahoo / Fastmail presets; auto-falls back to SNS), or use **Telegram**.
-   - **Channel 2 (2-Min Escalation)**: Pick **Twilio Voice**, **AWS Voice**, or **Pushover Emergency** (includes optional free Channel 1 Pushover Normal push).
-   - Click the built-in **Test Email / Test Pushover / Test Twilio Call** buttons right below Save to verify everything immediately!
-3. **Weekly Health Digest**: Choose your preferred summary style (`Concise`, `Warm Family`, `Detailed Metrics`, or `Off`).
-
-### Step 3. Generate your home box upload credential (1 click)
-
-Open the **`Step3`** link in CloudFormation **Outputs**. Your dedicated upload-only IAM account and minimal permission policy (`s3:PutObject` on `events/*` only) are **already created and attached**. Credentials are never placed into CloudFormation outputs or emails — click **Create** in the IAM page, save your credential securely, and configure it in `local/.env` in Step 4 below.
-
-### Step 4. Start the home box
-
-Copy `local/.env.example` to `local/.env`, fill in the 6 lines (`RTSP_URL`, `EVENTS_BUCKET` from `EventsBucketName`, `AWS_REGION`, and the credential from Step 3), then start:
-
-- **Docker (recommended for mini PC / Raspberry Pi 5)**:
-  ```bash
-  cd local && cp .env.example .env
-  # Edit local/.env with your 6 lines
-  docker build -t openfallguard-local .
-  docker run -d --restart unless-stopped --env-file .env openfallguard-local
-  ```
-- **Native Python (Linux / macOS / WSL)**:
-  ```bash
-  cd local && cp .env.example .env
-  ./start.sh   # On macOS, use: caffeinate -s ./start.sh
-  ```
-
-> *No hardware camera yet?* Test immediately with any local video clip: `./start.sh --test-video sample_fall.mp4` (add `--upload` to test the full cloud alert pipeline).
-
-### Removing the Cloud Stack
-
-If you ever stop using OpenFallGuard, open **AWS CloudFormation**, select your stack, and click **Delete**. During stack deletion, built-in cleanup attempts to empty your private cloud storage, remove saved `/openfallguard/*` settings & secrets, and delete upload credentials on the home-box IAM account before removing the remaining resources. Once finished, verify in the CloudFormation console that the stack was deleted successfully.
-
----
-
-## Guides & Customization
-
-- [**CloudFormation Point-and-Click Deployment & Update Guide**](docs/cloudformation-deploy.md)
-- [**All How-To Guides (`docs/`)**](docs/README.md)
-- [**Customize Prompts, Email Templates & Local Screening Rules (`artifacts/`)**](artifacts/README.md)
-- [**Improve AI Accuracy with Room Reference Photos (`artifacts/reference_images/`)**](artifacts/reference_images/README.md)
-
-## Privacy & Known Limitations
-
-- **Local-first**: Video never leaves your home network; only suspected 3-frame snapshots are uploaded.
-- **Auto-deletion**: Non-fall snapshots are deleted immediately; confirmed event snapshots expire automatically after 24 hours. False-positive snapshots are only archived to your private reference folder when you explicitly click **False Positive**.
-- **Zero PII in logs**: Camera credentials, phone numbers, API keys, webhooks, and tokens are never logged.
-- **Limitations**: Requires home power & internet to reach the cloud (enable the optional heartbeat monitor for 60-minute offline alerts). Always test thoroughly in your own home before relying on it.
-
-## Contributing & Developers
-
-Want to run unit tests, deploy via AWS SAM CLI, tune prompts with `eval_prompt.py`, or contribute code?
-
-- [**CONTRIBUTING.md**](CONTRIBUTING.md) — Developer setup, SAM CLI deploy, unit tests, artifact syncing, and PR guidelines.
-- [**AGENTS.md**](AGENTS.md) — System architecture, coding rules, and roadmap.
-- [**CHANGELOG.md**](CHANGELOG.md) — Recent updates and changes.
+| [**CONTRIBUTING.md**](CONTRIBUTING.md) | Developer setup, SAM CLI deploy, full parameter table, offline tests, PR guidelines |
+| [**AGENTS.md**](AGENTS.md) | Canonical architecture decisions, coding rules, commit conventions, roadmap |
+| [**docs/README.md**](docs/README.md) | End-user guides: [CloudFormation deploy](docs/cloudformation-deploy.md), [Channels setup](docs/channels-setup.md), [Home box & camera](docs/home-box-setup.md) |
+| [**artifacts/README.md**](artifacts/README.md) | Customizing prompts, alert/HTML email/digest templates, local screening rules & [reference images](artifacts/reference_images/README.md) |
+| [**CHANGELOG.md**](CHANGELOG.md) | Pre-release and release change history |
 
 ## License
 
