@@ -6,7 +6,7 @@
 
 All alert channels and escalation settings are configured inside your **`/admin/ai`** Settings page (`AdminAiConfigUrl` from CloudFormation Outputs). Secrets are saved encrypted in **AWS SSM Parameter Store (Standard Tier, US$0/month)** and take effect within 60 seconds without redeploying.
 
-<!-- SCREENSHOT: docs/images/admin-ai-channels.png -->
+<img src="images/admin-ai-channels.png" alt="OpenFallGuard Channels settings UI" width="680" />
 
 ---
 
@@ -31,6 +31,8 @@ Sends a clean HTML alert card with embedded snapshot photos (and color-coded Wee
    - **Yahoo (`smtp.mail.yahoo.com`, port `465`)** / **Fastmail (`smtp.fastmail.com`, port `465`)** / **Custom**: Generate an App Password in your mailbox security settings.
 3. **Recipient Email(s)**: Leave blank to send to `AlertEmail`, or enter multiple comma-separated family email addresses.
 4. Click **Save**, then click **Send Test Rich HTML Email** right below to verify immediately.
+
+<img src="images/hero-alert-email.jpg" alt="Rich HTML fall alert email example on mobile" width="340" />
 
 ### Option C: Instant Chat Alert (Telegram Family Group)
 Sends all 3 snapshot photos directly into a Telegram family group with a tap-to-open confirmation button, plus automatic closure notices when someone handles the alert.

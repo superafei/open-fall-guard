@@ -6,7 +6,7 @@
 
 所有通知渠道与 2 分钟升级方式都在你的 **`/admin/ai`** 设置页（CloudFormation `Outputs` 中的 `AdminAiConfigUrl`）内可视化配置。所有密钥加密存储在 **AWS SSM Parameter Store（标准层，0 美元/月）**，保存后 60 秒内自动生效，无需重新部署。
 
-<!-- SCREENSHOT: docs/images/admin-ai-channels.png -->
+<img src="images/admin-ai-channels.png" alt="OpenFallGuard Channels 通知与升级通道设置页" width="680" />
 
 ---
 
@@ -31,6 +31,8 @@
    - **Yahoo（`smtp.mail.yahoo.com`，端口 `465`）/ Fastmail（`smtp.fastmail.com`，端口 `465`）/ 自定义 SMTP**：在对应邮箱安全设置中生成应用密码/授权码即可。
 3. **Recipient Email(s)**：留空默认发给 `AlertEmail`，也可以用英文逗号分隔填多个家人的邮箱。
 4. 点击 **Save** 保存，然后点击下方 **Send Test Rich HTML Email** 立即实测。
+
+<img src="images/hero-alert-email.jpg" alt="手机收到的富文本 HTML 跌倒告警邮件效果" width="340" />
 
 ### 方式 C：即时聊天提醒（Telegram 家庭群）
 将连续 3 张现场抓拍直发到 Telegram 家庭群，并附带确认按钮和家人处理后的闭环通知。
