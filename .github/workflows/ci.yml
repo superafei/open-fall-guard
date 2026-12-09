@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  security-events: write
 
 jobs:
   test-and-validate:
@@ -35,7 +36,7 @@ jobs:
           cfn-lint cloud/template.yaml cloud/cloudformation.yaml --non-zero-exit-code error
 
   docker-build-check:
-    name: Local Home-Box Docker Build Check
+    name: Local Home-Box Docker Build & Trivy Scan
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -44,11 +45,58 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Verify local/Dockerfile builds cleanly
+      - name: Build local/Dockerfile image for scanning
         uses: docker/build-push-action@v6
         with:
           context: ./local
           platforms: linux/amd64
-          push: false
+          load: true
+          tags: openfallguard-local:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Trivy scan — generate SARIF report (HIGH & CRITICAL + secrets)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: openfallguard-local:ci
+          format: sarif
+          output: trivy-ci.sarif
+          severity: HIGH,CRITICAL
+          scanners: vuln,secret
+
+      - name: Upload Trivy results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        continue-on-error: true
+        with:
+          sarif_file: trivy-ci.sarif
+          category: trivy-docker-ci
+
+      - name: Trivy scan — publish readable table to Actions Summary
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: openfallguard-local:ci
+          format: table
+          output: trivy-ci.txt
+          severity: HIGH,CRITICAL
+          scanners: vuln,secret
+
+      - name: Show Trivy scan summary
+        if: always()
+        run: |
+          {
+            echo "### Trivy Container Security Scan (HIGH & CRITICAL)"
+            echo '```text'
+            cat trivy-ci.txt || echo "No Trivy summary output generated."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail CI on fixable CRITICAL vulnerabilities or secrets
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: openfallguard-local:ci
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          scanners: vuln,secret
+          exit-code: "1"

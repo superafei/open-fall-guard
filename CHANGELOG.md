@@ -4,6 +4,9 @@ All notable changes to **OpenFallGuard** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Container security scanning & supply-chain attestations**: Added Trivy vulnerability and secret scanning to CI and Release workflows with Actions Summary tables, GitHub Security SARIF upload, a blocking gate on fixable `CRITICAL` findings, and SBOM/provenance attestations for GHCR releases.
+
 ## [0.1.0] - 2026-12-07
 
 Initial public release.
