@@ -115,14 +115,18 @@ python3 scripts/eval_prompt.py --help
 
 ---
 
-## 5. Coding Standards, Commits & Pull Requests
+## 5. Branching, Coding Standards & Pull Requests
 
-1. **Injectable clients for unit testing**: Lambdas accept injectable `clients=` tuples (and `http_post=` / `http_request=` / `smtp_send=` where outbound I/O is used) so tests stay fast and offline with `MagicMock`. Add unit tests for every behavior change.
-2. **Least-privilege IAM & zero secret logging**: Never log images, camera credentials, tokens, API keys, webhook URLs, or phone numbers. Keep the home box policy strictly limited to `s3:PutObject` on `events/*`.
-3. **Commit messages (Conventional Commits)**:
+1. **Branching & PR workflow (GitHub Flow)**:
+   - Keep `main` always green and releasable — do not push changes directly to `main`.
+   - Create a short-lived branch off `main` using `<type>/<short-topic>` (e.g., `feat/roi-ignore-zone`, `fix/rtsp-reconnect`, `docs/channels-guide`, `chore/update-deps`).
+   - Open a Pull Request into `main` and ensure all CI checks (`Unit Tests & CloudFormation Checks` and `Local Home-Box Docker Build & Trivy Scan`) pass; merge via **Squash and merge** and delete the branch.
+2. **Injectable clients for unit testing**: Lambdas accept injectable `clients=` tuples (and `http_post=` / `http_request=` / `smtp_send=` where outbound I/O is used) so tests stay fast and offline with `MagicMock`. Add unit tests for every behavior change.
+3. **Least-privilege IAM & zero secret logging**: Never log images, camera credentials, tokens, API keys, webhook URLs, or phone numbers. Keep the home box policy strictly limited to `s3:PutObject` on `events/*`.
+4. **Commit messages (Conventional Commits)**:
    - Format: `<type>(<scope>): <short imperative summary>` (≤ 72 chars), where type is `feat`, `fix`, `docs`, `refactor`, `test`, or `chore`.
    - Include a concise 1–2 sentence body explaining *why* and *what* changed (do not list file names).
-4. **Changelog**: Update `CHANGELOG.md` under `## [Unreleased]` for any user-facing change, and note any collaborator action required (e.g., redeploy or artifact sync).
-5. **Bilingual docs**: Keep `README.md` / `README.zh-CN.md` and `docs/*.md` / `docs/*.zh-CN.md` in sync.
+5. **Changelog**: Update `CHANGELOG.md` under `## [Unreleased]` for any user-facing change, and note any collaborator action required (e.g., redeploy or artifact sync).
+6. **Bilingual docs**: Keep `README.md` / `README.zh-CN.md` and `docs/*.md` / `docs/*.zh-CN.md` in sync.
 
 For full architectural context and roadmap items, see [`AGENTS.md`](AGENTS.md).

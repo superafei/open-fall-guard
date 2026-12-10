@@ -123,17 +123,22 @@ open-fall-guard/
 - Prefer pay-per-request AWS services and Python stdlib HTTP over extra dependencies; state the monthly cost impact in the PR/summary for any new resource.
 - Keep the non-medical disclaimer in README, alerts, weekly digests, and any user-facing page.
 
-## 7. Git Commit & Changelog Rules
+## 7. Git Branching, Commit & Changelog Rules
+- **Branching & PR Workflow (GitHub Flow)**:
+  - Keep `main` permanently green and releasable. **Do not commit directly to `main`** unless the user explicitly asks to.
+  - Before making changes, create a short-lived branch off `main` named `<type>/<short-topic>` (e.g., `feat/roi-ignore-zone`, `fix/ci-trivy-tag`, `docs/setup-screenshots`, `chore/bump-deps`).
+  - Push the branch, open a Pull Request into `main`, wait for all CI checks (`Unit Tests & CloudFormation Checks` and `Local Home-Box Docker Build & Trivy Scan`) to pass, then merge via **Squash and merge** and delete the branch.
+  - Tag releases (`vX.Y.Z`) only from a green `main`.
 - **Conventional Commit Subject**: Always prefix commit subjects with `<type>(<optional-scope>): <short imperative summary>` (≤ 72 chars).
   - Allowed types: `feat` (new feature), `fix` (bug fix), `docs` (docs/changelog only), `refactor` (code restructure without behavior change), `test` (tests only), `chore` (build/scripts/deps/config housekeeping).
-  - Optional scopes: `local`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`.
+  - Optional scopes: `local`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`, `ci`.
   - Keep one logical concern per commit when practical so history stays easy to review and revert.
 - **Concise Commit Body**: For any non-trivial commit (more than a single-line typo fix), include a blank line followed by a short 1–2 sentence overview explaining *why* and *what* changed at a high level.
   - Do **not** list modified/added file names in the commit body (Git already tracks changed files automatically).
   - Never include secrets, tokens, phone numbers, webhook URLs, or real AWS Account IDs in commit messages.
 - **Changelog Maintenance (`CHANGELOG.md`)**:
-  - Follows [Keep a Changelog](https://keepachangelog.com/) style. While pre-release, log notable changes under `## [Unreleased]` (`Added`, `Changed`, `Fixed`, `Removed`).
-  - Update `CHANGELOG.md` in the same commit for any user-facing or collaborator-impacting `feat`, `fix`, config, or deployment change.
+  - Follows [Keep a Changelog](https://keepachangelog.com/) style. Log notable changes under `## [Unreleased]` (`Added`, `Changed`, `Fixed`, `Removed`).
+  - Update `CHANGELOG.md` in the same PR/commit for any user-facing or collaborator-impacting `feat`, `fix`, config, or deployment change.
   - Explicitly note collaborator actions when required (e.g., *(requires `sam build && sam deploy`)*, *(run `./scripts/sync_artifacts.sh <BucketName>`)*, or *(update `local/.env`)*).
 
 ## 8. Completed Roadmap & Future Ideas
