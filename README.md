@@ -13,8 +13,8 @@ A self-hosted, privacy-first **senior fall-detection & escalating alert system**
 ```text
 RTSP Camera (LAN-only, internet blocked at router)
   │
-  ▼  local/ (Python 3.12 + ONNX Runtime yolov10n ~9 MB, Docker or native)
-Home Box ──[optional 15m ping]──► API Gateway ──► HeartbeatFunction (EventBridge 15m offline / Sun weekly digest)
+  ▼  edge/ (edge/python/ Docker or native Python, OR edge/android/ spare phone — ONNX yolov10n ~9 MB)
+Edge Device ──[optional 15m ping]──► API Gateway ──► HeartbeatFunction (EventBridge 15m offline / Sun weekly digest)
   │
   │  3-frame burst (1.5s apart): *_1.jpeg, *_2.jpeg, then *_3.jpg (triggers S3 once)
   ▼
@@ -41,7 +41,9 @@ ConfigFunction (/admin/ai) ──► AWS SSM Parameter Store (Standard SecureStr
 
 ```text
 open-fall-guard/
-├── local/                        # Home box watcher (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat, Dockerfile, start.sh)
+├── edge/
+│   ├── python/                   # Edge watcher for Linux / macOS / WSL / Docker (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat)
+│   └── android/                  # Edge watcher app for spare Android phones (Kotlin + Compose, Media3 RTSP, ONNX Runtime, S3 SigV4)
 ├── cloud/
 │   ├── template.yaml             # Canonical AWS SAM template
 │   ├── cloudformation.yaml       # Auto-generated single-file CloudFormation release template (do not edit by hand)
@@ -57,7 +59,7 @@ open-fall-guard/
 │   ├── build_cloudformation.py   # Compiles cloud/template.yaml → cloud/cloudformation.yaml
 │   ├── sync_artifacts.sh         # Syncs artifacts/ to S3 without redeploying SAM
 │   └── eval_prompt.py            # Offline batch vision prompt evaluation harness
-├── tests/                        # Offline unit tests (tests/cloud/* and tests/local/*)
+├── tests/                        # Offline unit tests (tests/cloud/* and tests/edge/*)
 └── docs/                         # Bilingual end-user setup guides (CloudFormation, Channels, Home Box)
 ```
 
@@ -75,9 +77,9 @@ cd open-fall-guard
 python3 -m unittest discover -s tests -v
 ```
 
-- **Test local screening without a camera**:
+- **Test edge screening without a camera**:
   ```bash
-  cd local
+  cd edge/python
   ./start.sh --test-video sample_fall.mp4   # add --upload to trigger cloud, or --save-dir /tmp/debug
   ```
 - **Deploy cloud via AWS SAM CLI**:
@@ -98,11 +100,11 @@ If you just want to run the latest release without cloning or installing SAM CLI
 
 1. **Cloud**: Download [`openfallguard-cloudformation.yaml`](https://github.com/superafei/open-fall-guard/releases/latest/download/openfallguard-cloudformation.yaml), upload it in **AWS CloudFormation → Create stack** (`AlertEmail` + `AdminPassword`), confirm the AWS SNS subscription email, and create the home-box upload credential from the `Step3` output link.
 2. **Settings**: Open `AdminAiConfigUrl` from CloudFormation **Outputs** to configure your AI provider (OpenAI-compatible or Bedrock), Channel 1 (SMTP HTML Email / SNS / Telegram), Channel 2 (Twilio Voice / AWS Voice / Pushover Emergency), and run the built-in test buttons.
-3. **Home Box**: Run the multi-arch GHCR image (`linux/amd64` & `linux/arm64`, ONNX model bundled):
+3. **Edge Device** *(Docker/Python in `edge/python/`, or a [spare Android phone](docs/android-edge-setup.md) in `edge/android/`)*: Run the multi-arch GHCR image (`linux/amd64` & `linux/arm64`, ONNX model bundled):
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/local/.env.example -o .env
+   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/python/.env.example -o .env
    # Edit .env with your 6 required values
-   docker run -d --name openfallguard-local --restart unless-stopped \
+   docker run -d --name openfallguard-edge --restart unless-stopped \
      --log-opt max-size=10m --log-opt max-file=3 --env-file .env \
      ghcr.io/superafei/open-fall-guard-local:latest
    ```

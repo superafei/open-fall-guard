@@ -8,8 +8,8 @@ if [ ! -f ".env" ]; then
   if [ -f ".env.example" ]; then
     cp ".env.example" ".env"
     echo ""
-    echo "Created local/.env from .env.example."
-    echo "Please edit local/.env, fill in the 6 required lines, and run ./start.sh again."
+    echo "Created edge/python/.env from .env.example."
+    echo "Please edit edge/python/.env, fill in the 6 required lines, and run ./start.sh again."
     echo ""
     exit 1
   else

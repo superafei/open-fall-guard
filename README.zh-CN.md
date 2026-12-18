@@ -13,8 +13,8 @@
 ```text
 RTSP 家用摄像头（仅走局域网，在路由器封禁外网访问）
   │
-  ▼  local/（Python 3.12 + ONNX Runtime yolov10n ~9 MB，支持 Docker 或原生运行）
-家用小主机 ──[可选 15 分钟心跳]──► API Gateway ──► HeartbeatFunction（EventBridge 15m 离线巡检 / 周日健康简报）
+  ▼  edge/（edge/python/ Docker 或原生 Python，或 edge/android/ 闲置安卓手机 —— ONNX yolov10n ~9 MB）
+家庭端侧设备（Edge）──[可选 15 分钟心跳]──► API Gateway ──► HeartbeatFunction（EventBridge 15m 离线巡检 / 周日健康简报）
   │
   │  3 帧连拍（间隔 1.5s）：先传 *_1.jpeg、*_2.jpeg，最后传 *_3.jpg（精准触发 S3 一次）
   ▼
@@ -41,7 +41,9 @@ ConfigFunction（/admin/ai）──► AWS SSM Parameter Store（Standard Secure
 
 ```text
 open-fall-guard/
-├── local/                        # 家用小主机程序（ONNX YOLOv10n、RTSP、3 帧连拍、心跳、Dockerfile、start.sh）
+├── edge/
+│   ├── python/                   # 端侧小主机程序（Linux / macOS / WSL / Docker，ONNX YOLOv10n、RTSP、3 帧连拍、心跳）
+│   └── android/                  # 端侧闲置安卓手机 App（Kotlin + Compose、Media3 RTSP、ONNX Runtime、S3 SigV4）
 ├── cloud/
 │   ├── template.yaml             # 核心 AWS SAM 模板（唯一事实源）
 │   ├── cloudformation.yaml       # 由脚本自动生成的单文件 CloudFormation 发布模板（请勿手改）
@@ -57,7 +59,7 @@ open-fall-guard/
 │   ├── build_cloudformation.py   # 将 cloud/template.yaml 编译打包为 cloud/cloudformation.yaml
 │   ├── sync_artifacts.sh         # 将 artifacts/ 同步至 S3（无需重新部署 SAM）
 │   └── eval_prompt.py            # 离线批量视觉 Prompt 准确率评测脚本
-├── tests/                        # 离线单元测试（tests/cloud/* 与 tests/local/*）
+├── tests/                        # 离线单元测试（tests/cloud/* 与 tests/edge/*）
 └── docs/                         # 面向终端用户的双语详细部署指南（CloudFormation、通知通道、小主机）
 ```
 
@@ -75,9 +77,9 @@ cd open-fall-guard
 python3 -m unittest discover -s tests -v
 ```
 
-- **无摄像头离线调试本地检测**：
+- **无摄像头离线调试端侧检测**：
   ```bash
-  cd local
+  cd edge/python
   ./start.sh --test-video sample_fall.mp4   # 加 --upload 可联动云端全链路，加 --save-dir /tmp/debug 可导出标注框
   ```
 - **通过 AWS SAM CLI 部署云端**：
@@ -98,11 +100,11 @@ python3 -m unittest discover -s tests -v
 
 1. **云端**：下载 [`openfallguard-cloudformation.yaml`](https://github.com/superafei/open-fall-guard/releases/latest/download/openfallguard-cloudformation.yaml)，在 **AWS CloudFormation → Create stack** 上传并填写 `AlertEmail` 与 `AdminPassword`，确认邮箱里的 SNS 订阅，再点击输出里的 `Step3` 链接创建小主机专用上传凭证。
 2. **后台配置**：打开 CloudFormation **Outputs** 中的 `AdminAiConfigUrl`，配置视觉 AI 模型（OpenAI 兼容或 Bedrock）、Channel 1（SMTP 图文邮件 / SNS / Telegram）与 Channel 2（Twilio / AWS 电话 / Pushover 紧急推送），并用内置测试按钮即时验证。
-3. **小主机**：直接拉取多架构 GHCR 镜像（支持 `linux/amd64` 与 `linux/arm64`，已内置 ONNX 模型）：
+3. **端侧设备（Edge）** *（支持 `edge/python/` 小主机/Docker，或使用闲置安卓手机运行 `edge/android/`，详见[安卓端指南](docs/android-edge-setup.zh-CN.md)）*：直接拉取多架构 GHCR 镜像（支持 `linux/amd64` 与 `linux/arm64`，已内置 ONNX 模型）：
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/local/.env.example -o .env
+   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/python/.env.example -o .env
    # 编辑 .env 填入 6 行必填项
-   docker run -d --name openfallguard-local --restart unless-stopped \
+   docker run -d --name openfallguard-edge --restart unless-stopped \
      --log-opt max-size=10m --log-opt max-file=3 --env-file .env \
      ghcr.io/superafei/open-fall-guard-local:latest
    ```
