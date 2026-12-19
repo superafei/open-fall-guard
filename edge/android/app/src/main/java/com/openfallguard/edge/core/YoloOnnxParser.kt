@@ -129,8 +129,17 @@ object YoloOnnxParser {
 
         val candidates = mutableListOf<PersonDetection>()
         for (a in 0 until numAnchors) {
-            val score = valueAt(a, personScoreAttr)
-            if (score < confThreshold) continue
+            var bestClass = -1
+            var bestScore = Float.NEGATIVE_INFINITY
+            for (attr in 4 until numAttrs) {
+                val s = valueAt(a, attr)
+                if (s > bestScore) {
+                    bestScore = s
+                    bestClass = attr - 4
+                }
+            }
+            if (bestClass != personClassId || bestScore < confThreshold) continue
+            val score = bestScore
             val cx = valueAt(a, 0) * coordScale
             val cy = valueAt(a, 1) * coordScale
             val w = valueAt(a, 2) * coordScale

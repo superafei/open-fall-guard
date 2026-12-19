@@ -66,10 +66,10 @@ class YoloOnnxParserTest {
     @Test
     fun parsesRawAnchorOutputAndAppliesNms() {
         val transform = YoloOnnxParser.computeLetterboxTransform(640, 640, 640)
-        // Shape [1, 6, 3] (4 box attrs + 2 class scores, 3 anchors)
+        // Shape [1, 6, 10] (4 box attrs + 2 class scores, 10 anchors; cols > rows like real 84x8400 YOLOv8/11)
         // Anchor 0 & Anchor 1 overlap heavily (IoU > 0.45); Anchor 2 is separate upright person
         val rows = 6
-        val cols = 3
+        val cols = 10
         val data = FloatArray(rows * cols)
         fun set(attr: Int, anchor: Int, v: Float) {
             data[attr * cols + anchor] = v
@@ -80,10 +80,12 @@ class YoloOnnxParserTest {
         set(0, 1, 205f); set(1, 1, 202f); set(2, 1, 100f); set(3, 1, 200f); set(4, 1, 0.70f)
         // Anchor 2: cx=500, cy=300, w=80, h=180, personScore=0.65 (kept)
         set(0, 2, 500f); set(1, 2, 300f); set(2, 2, 80f); set(3, 2, 180f); set(4, 2, 0.65f)
+        // Anchor 3: non-person class dominates (cls1=0.95 > person=0.40) -> ignored
+        set(0, 3, 100f); set(1, 3, 100f); set(2, 3, 90f); set(3, 3, 90f); set(4, 3, 0.40f); set(5, 3, 0.95f)
 
         val detections = YoloOnnxParser.parseDetections(
             flatOutput = data,
-            shape = longArrayOf(1, 6, 3),
+            shape = longArrayOf(1, 6, 10),
             transform = transform,
             confThreshold = 0.30f,
             iouThreshold = 0.45f,
