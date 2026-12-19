@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -14,7 +15,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.openfallguard.edge.core.UrlMasker
@@ -119,7 +122,21 @@ class Media3RtspSource(
                 .build()
         }
 
-        val exoPlayer = ExoPlayer.Builder(context.applicationContext)
+        // Prefer AOSP software video decoders (e.g. c2.android.avc.decoder) when rendering directly
+        // into a CPU-readable ImageReader(YUV_420_888) surface. Vendor hardware decoders (such as
+        // Qualcomm OMX.qcom.video.decoder.avc) often negotiate proprietary compressed UBWC formats
+        // (0x7fa30c06) or hold 7+ surface buffers, causing stalled or unreadable CPU YUV frames.
+        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+            .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder,
+                )
+                decoders.sortedBy { info -> if (info.softwareOnly) 0 else 1 }
+            }
+
+        val exoPlayer = ExoPlayer.Builder(context.applicationContext, renderersFactory)
             .setTrackSelector(trackSelector)
             .build()
 
@@ -176,6 +193,11 @@ class Media3RtspSource(
             .setTimeoutMs(RTSP_TIMEOUT_MS)
             .createMediaSource(MediaItem.fromUri(currentUrl))
 
+        // Attach an initial ImageReader surface BEFORE prepare() so Media3 renders frames
+        // immediately instead of dropping frames on PlaceholderSurface (which prevents
+        // onVideoSizeChanged from firing on some devices).
+        attachImageReader(exoPlayer, INITIAL_READER_WIDTH, INITIAL_READER_HEIGHT)
+
         exoPlayer.setMediaSource(mediaSource)
         exoPlayer.playWhenReady = true
         exoPlayer.prepare()
@@ -184,14 +206,11 @@ class Media3RtspSource(
 
     private fun attachImageReader(exoPlayer: ExoPlayer, width: Int, height: Int) {
         val handler = readerHandler ?: return
-        imageReader?.let { oldReader ->
-            exoPlayer.clearVideoSurface()
-            oldReader.close()
-        }
+        val oldReader = imageReader
         currentWidth = width
         currentHeight = height
 
-        val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 2)
+        val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, IMAGE_READER_MAX_IMAGES)
         reader.setOnImageAvailableListener({ r ->
             val image = try {
                 r.acquireLatestImage()
@@ -212,8 +231,8 @@ class Media3RtspSource(
                     timestampMs = System.currentTimeMillis(),
                 )
                 frameCallback?.invoke(frame)
-            } catch (_: Exception) {
-                // Swallow single-frame decode errors without crashing the decoder thread
+            } catch (e: Exception) {
+                Log.w(TAG, "Frame decode error: ${e.javaClass.simpleName}")
             } finally {
                 image.close()
             }
@@ -221,6 +240,14 @@ class Media3RtspSource(
 
         imageReader = reader
         exoPlayer.setVideoSurface(reader.surface)
+        oldReader?.let { prev ->
+            try {
+                prev.setOnImageAvailableListener(null, null)
+                prev.close()
+            } catch (_: Exception) {
+                // Best-effort cleanup after surface swap
+            }
+        }
     }
 
     private fun scheduleReconnect() {
@@ -272,6 +299,10 @@ class Media3RtspSource(
     }
 
     companion object {
+        private const val TAG = "Media3RtspSource"
+        private const val INITIAL_READER_WIDTH = 640
+        private const val INITIAL_READER_HEIGHT = 360
+        private const val IMAGE_READER_MAX_IMAGES = 4
         private const val INITIAL_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 30_000L
         private const val RTSP_TIMEOUT_MS = 10_000L
