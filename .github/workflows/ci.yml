@@ -1,19 +1,96 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "Which checks to run manually (all, tests, docker, android)"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - tests
+          - docker
+          - android
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
+  pull-requests: read
   security-events: write
 
 jobs:
+  changes:
+    name: Detect Changed Areas
+    runs-on: ubuntu-latest
+    outputs:
+      run_tests: ${{ steps.resolve.outputs.run_tests }}
+      run_docker: ${{ steps.resolve.outputs.run_docker }}
+      run_android: ${{ steps.resolve.outputs.run_android }}
+    steps:
+      - name: Check modified paths on PR
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            tests:
+              - 'cloud/**'
+              - 'edge/python/**'
+              - 'artifacts/**'
+              - 'scripts/**'
+              - 'tests/**'
+              - '.github/workflows/ci.yml'
+            docker:
+              - 'edge/python/**'
+              - '.github/workflows/ci.yml'
+            android:
+              - 'edge/android/**'
+              - '.github/workflows/ci.yml'
+
+      - name: Resolve active job matrix
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            SCOPE="${{ inputs.scope || 'all' }}"
+            case "$SCOPE" in
+              all)
+                echo "run_tests=true" >> "$GITHUB_OUTPUT"
+                echo "run_docker=true" >> "$GITHUB_OUTPUT"
+                echo "run_android=true" >> "$GITHUB_OUTPUT"
+                ;;
+              tests)
+                echo "run_tests=true" >> "$GITHUB_OUTPUT"
+                echo "run_docker=false" >> "$GITHUB_OUTPUT"
+                echo "run_android=false" >> "$GITHUB_OUTPUT"
+                ;;
+              docker)
+                echo "run_tests=false" >> "$GITHUB_OUTPUT"
+                echo "run_docker=true" >> "$GITHUB_OUTPUT"
+                echo "run_android=false" >> "$GITHUB_OUTPUT"
+                ;;
+              android)
+                echo "run_tests=false" >> "$GITHUB_OUTPUT"
+                echo "run_docker=false" >> "$GITHUB_OUTPUT"
+                echo "run_android=true" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+          else
+            echo "run_tests=${{ steps.filter.outputs.tests }}" >> "$GITHUB_OUTPUT"
+            echo "run_docker=${{ steps.filter.outputs.docker }}" >> "$GITHUB_OUTPUT"
+            echo "run_android=${{ steps.filter.outputs.android }}" >> "$GITHUB_OUTPUT"
+          fi
+
   test-and-validate:
     name: Unit Tests & CloudFormation Checks
+    needs: changes
+    if: needs.changes.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -37,6 +114,8 @@ jobs:
 
   docker-build-check:
     name: Edge Python Docker Build & Trivy Scan
+    needs: changes
+    if: needs.changes.outputs.run_docker == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -103,19 +182,21 @@ jobs:
 
   android-build-check:
     name: Android Edge Unit Tests & Debug APK Build
+    needs: changes
+    if: needs.changes.outputs.run_android == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle 8.11.1
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "8.11.1"
 
@@ -123,8 +204,32 @@ jobs:
         run: gradle -p edge/android :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
       - name: Upload Debug APK artifact for device testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: openfallguard-edge-debug-apk
           path: edge/android/app/build/outputs/apk/debug/*.apk
           retention-days: 7
+
+  ci-gate:
+    name: CI Gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs:
+      - changes
+      - test-and-validate
+      - docker-build-check
+      - android-build-check
+    steps:
+      - name: Verify all triggered CI jobs succeeded
+        run: |
+          for result in \
+            "${{ needs.changes.result }}" \
+            "${{ needs.test-and-validate.result }}" \
+            "${{ needs.docker-build-check.result }}" \
+            "${{ needs.android-build-check.result }}"; do
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "CI Gate failed: a job finished with '$result'."
+              exit 1
+            fi
+          done
+          echo "All triggered CI checks passed."
