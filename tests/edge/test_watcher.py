@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _load_local_module():
-    spec = importlib.util.spec_from_file_location("local_app", ROOT / "local/app.py")
+    spec = importlib.util.spec_from_file_location("edge_python_app", ROOT / "edge/python/app.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

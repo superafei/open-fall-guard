@@ -39,7 +39,7 @@ Once RTSP is enabled, open your home router admin page (Parental Controls / Acce
 Download the template on your home box and fill in the top 6 lines:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/local/.env.example -o .env
+curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/python/.env.example -o .env
 nano .env
 ```
 
@@ -98,7 +98,7 @@ docker run -d --name openfallguard-local --restart unless-stopped \
 If you prefer running directly without Docker (after cloning the repository):
 
 ```bash
-cd local
+cd edge/python
 cp .env.example .env
 # Edit .env with your 6 required lines
 ./start.sh

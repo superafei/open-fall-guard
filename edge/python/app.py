@@ -75,9 +75,10 @@ def load_screening_rules(rules_path=None, device_id: str = "") -> tuple:
     if explicit:
         candidates.append(Path(explicit))
     else:
-        local_dir = Path(__file__).resolve().parent
-        candidates.append(local_dir.parent / "artifacts" / "rules" / "local_screening.json")
-        candidates.append(local_dir / "local_screening.json")
+        edge_dir = Path(__file__).resolve().parent
+        candidates.append(edge_dir.parent.parent / "artifacts" / "rules" / "local_screening.json")
+        candidates.append(edge_dir.parent / "artifacts" / "rules" / "local_screening.json")
+        candidates.append(edge_dir / "local_screening.json")
 
     target = next((p for p in candidates if p.is_file()), None)
     if target is None:
@@ -154,7 +155,7 @@ def ensure_onnx_model(
     if raw.lower().endswith(".pt"):
         raise ValueError(
             "OpenFallGuard now uses lightweight ONNX models (.onnx) instead of PyTorch .pt weights. "
-            f"Set YOLO_MODEL={DEFAULT_ONNX_MODEL} (or remove YOLO_MODEL from local/.env) to auto-download."
+            f"Set YOLO_MODEL={DEFAULT_ONNX_MODEL} (or remove YOLO_MODEL from edge/python/.env) to auto-download."
         )
 
     candidate = Path(raw)
