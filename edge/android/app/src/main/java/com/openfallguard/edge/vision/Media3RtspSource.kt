@@ -70,25 +70,27 @@ class Media3RtspSource(
         onStatus: (statusMessage: String, transport: RtspTransport) -> Unit,
         onError: (errorMessage: String) -> Unit,
     ) {
-        stop()
-        this.currentUrl = rtspUrl.trim()
-        this.minFrameIntervalMs.set(minFrameIntervalMs.coerceAtLeast(100L))
-        this.frameCallback = onFrame
-        this.statusCallback = onStatus
-        this.errorCallback = onError
-        this.activeTransport = RtspTransport.TCP
-        this.triedUdpFallback = false
-        this.backoffMs = INITIAL_BACKOFF_MS
+        val cleanUrl = rtspUrl.trim()
+        val clampedInterval = minFrameIntervalMs.coerceAtLeast(100L)
+        this.minFrameIntervalMs.set(clampedInterval)
         this.running.set(true)
 
-        val thread = HandlerThread("ofg-rtsp-image-reader").apply { start() }
-        readerThread = thread
-        readerHandler = Handler(thread.looper)
-
         mainHandler.post {
-            if (running.get()) {
-                connectInternal()
-            }
+            teardownOnMainThread()
+            if (!running.get()) return@post
+            this.currentUrl = cleanUrl
+            this.frameCallback = onFrame
+            this.statusCallback = onStatus
+            this.errorCallback = onError
+            this.activeTransport = RtspTransport.TCP
+            this.triedUdpFallback = false
+            this.backoffMs = INITIAL_BACKOFF_MS
+            this.lastFrameDeliveredAtMs.set(0L)
+
+            val thread = HandlerThread("ofg-rtsp-image-reader").apply { start() }
+            readerThread = thread
+            readerHandler = Handler(thread.looper)
+            connectInternal()
         }
     }
 
@@ -99,13 +101,17 @@ class Media3RtspSource(
     override fun stop() {
         running.set(false)
         mainHandler.post {
-            cancelPendingReconnect()
-            releasePlayerAndReader()
-            val thread = readerThread
-            readerThread = null
-            readerHandler = null
-            thread?.quitSafely()
+            teardownOnMainThread()
         }
+    }
+
+    private fun teardownOnMainThread() {
+        cancelPendingReconnect()
+        releasePlayerAndReader()
+        val thread = readerThread
+        readerThread = null
+        readerHandler = null
+        thread?.quitSafely()
     }
 
     private fun connectInternal() {
