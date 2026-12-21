@@ -8,16 +8,16 @@
 - They already have (or can buy following this guide) an inexpensive home camera (Tapo / Reolink with RTSP) and a small always-on box (Raspberry Pi 5 / N100 mini PC).
 - Core value: use cloud AI (Amazon Bedrock) as a **second-pass filter** so the family is **not bothered by daily false positives**, while real falls trigger instant family-group alerts and escalate to a phone call / Pushover Emergency.
 - Non-negotiables for every change:
-  1. **Quick, simple deployment** — copy `cloud/samconfig.toml.example` (only `AlertEmail` required) + `sam build && sam deploy` + one Docker container (`edge/python/.env.example`) or spare Android phone (`edge/android/`); no Kubernetes, no extra paid SaaS needed by default.
+  1. **Quick, simple deployment** — copy `cloud/samconfig.toml.example` (only `AlertEmail` required) + `sam build && sam deploy` + one Docker container (`edge/.env.example`); no Kubernetes, no extra paid SaaS needed by default.
   2. **Predictable cost ~US$1–2/month** — serverless, pay-per-request, nothing idle-billed; call out any change that adds recurring cost.
-  3. **Plain-language docs** — explain the why clearly; use **Edge** (`edge/python/` and `edge/android/`) consistently across the repo structure and docs.
+  3. **Plain-language docs** — explain the why clearly; use **Edge** (`edge/`) consistently across the repo structure and docs.
   4. Privacy first, non-medical disclaimer always kept.
 
 ## 1. Project Goal
 Open-source, self-hosted, privacy-first **home senior fall-detection & escalating alert system** designed for DIY families (Canada / North America friendly, zero vendor lock-in, <$1–$2 USD/month cloud cost).
 
 ## 2. Locked-In Architectural Decisions
-- **Stage 1 — Edge Screening & Heartbeat (`edge/python/` & `edge/android/`)**:
+- **Stage 1 — Edge Screening & Heartbeat (`edge/`)**:
   - Runs on a local Raspberry Pi 5 / N100 mini PC inside the home LAN.
   - Pulls standard **RTSP** streams from any inexpensive plugged-in night-vision camera (e.g., Tapo / Reolink, camera internet blocked at router).
   - Runs lightweight ONNX Runtime (`yolov10n.onnx`, ~9 MB, auto-downloaded on first run) initial screening with `DwellTracker` jitter grace (`conf=0.30`, `grace=1.0s`), externalized per-device thresholds (`artifacts/rules/local_screening.json`), RTSP TCP→UDP auto-negotiation, cooldown throttling, and a tiny rolling JPEG buffer.
@@ -75,17 +75,12 @@ open-fall-guard/
 │   ├── build_cloudformation.py     # Generates single-file cloud/cloudformation.yaml from cloud/template.yaml
 │   ├── sync_artifacts.sh           # One-command sync of artifacts/ to S3
 │   └── eval_prompt.py              # Offline vision prompt batch evaluation script
-├── edge/                           # On-premises Edge screening clients (same S3 burst + heartbeat wire contract)
-│   ├── python/                     # Linux / macOS / WSL / Docker edge watcher (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat)
-│   │   ├── app.py                  # Auto-loads .env, RTSP/video + ONNX YOLOv10n screening, 3-frame burst upload, heartbeat pinger
-│   │   ├── start.sh                # One-click Linux/macOS launcher (.venv + deps + app.py)
-│   │   ├── .env.example
-│   │   ├── Dockerfile
-│   │   └── requirements.txt
-│   └── android/                    # Spare Android phone edge app (Kotlin + Compose, Media3 RTSP, ONNX Runtime, S3 SigV4)
-│       ├── app/src/main/java/com/openfallguard/edge/   # core/, cloud/, vision/, storage/, service/, ui/
-│       ├── app/src/test/java/com/openfallguard/edge/   # Offline JVM unit tests (DwellTracker, Burst, YOLO, SigV4, Heartbeat)
-│       └── README.md
+├── edge/                           # On-premises Edge watcher (Linux / macOS / WSL / Docker; ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat)
+│   ├── app.py                      # Auto-loads .env, RTSP/video + ONNX YOLOv10n screening, 3-frame burst upload, heartbeat pinger
+│   ├── start.sh                    # One-click Linux/macOS launcher (.venv + deps + app.py)
+│   ├── .env.example
+│   ├── Dockerfile
+│   └── requirements.txt
 ├── cloud/                          # AWS SAM & single-file CloudFormation stack (ca-central-1 by default)
 │   ├── template.yaml               # Canonical SAM template
 │   ├── cloudformation.yaml         # Auto-generated single-file point-and-click CloudFormation template (with 1-click full cleanup)
@@ -109,16 +104,15 @@ open-fall-guard/
 ## 4. Naming Conventions
 - Every entry file is `app.py`; Lambda handler is `app.lambda_handler`.
 - Lambda dirs use short verbs (`verify`, `ack`, `escalate`, `heartbeat`); SAM logical ID = PascalCase dir name + `Function`.
-- The on-premises part is grouped under **`edge/`** (`edge/python/` for Docker/Linux/macOS/WSL, `edge/android/` for spare Android phones; IAM policy `HomeDevicePutOnlyPolicy`).
+- The on-premises part lives under **`edge/`** (Docker / Linux / macOS / WSL; IAM policy `HomeDevicePutOnlyPolicy`).
 - Tests mirror the source tree: `tests/cloud/`, `tests/edge/`.
 - A new Lambda goes in `cloud/src/<verb>/app.py`.
 
 ## 5. Common Commands
 - Deploy cloud (simplified): `cd cloud && cp samconfig.toml.example samconfig.toml` (fill `AlertEmail`) → `sam build && sam deploy`
 - Sync templates & AI reference photos: `./scripts/sync_artifacts.sh <EventsBucketName>`
-- Run Python edge watcher: `cd edge/python && cp .env.example .env` → `docker build -t openfallguard-edge . && docker run -d --restart unless-stopped --env-file .env openfallguard-edge`
+- Run edge watcher: `cd edge && cp .env.example .env` → `docker build -t openfallguard-edge . && docker run -d --restart unless-stopped --env-file .env openfallguard-edge`
 - Unit tests (from repo root): `python3 -m unittest discover -s tests -v`
-- Android edge unit tests & debug APK: `gradle -p edge/android :app:testDebugUnitTest :app:assembleDebug`
 
 ## 6. Coding Rules for Agents
 - Lambdas take injectable `clients=` tuples (and optional `http_post=` / `http_request=` where outbound HTTP is used) so tests mock AWS and HTTP with `MagicMock`; keep that pattern and add a test for every behavior change.
@@ -133,11 +127,11 @@ open-fall-guard/
 - **Branching & PR Workflow (GitHub Flow)**:
   - Keep `main` permanently green and releasable. **Do not commit directly to `main`** unless the user explicitly asks to.
   - Before making changes, create a short-lived branch off `main` named `<type>/<short-topic>` (e.g., `feat/roi-ignore-zone`, `fix/ci-trivy-tag`, `docs/setup-screenshots`, `chore/bump-deps`).
-  - Push the branch, open a Pull Request into `main`, wait for all CI checks (`Unit Tests & CloudFormation Checks` and `Local Home-Box Docker Build & Trivy Scan`) to pass, then merge via **Squash and merge** and delete the branch.
+  - Push the branch, open a Pull Request into `main`, wait for all CI checks (`CI Gate`) to pass, then merge via **Squash and merge** and delete the branch.
   - Tag releases (`vX.Y.Z`) only from a green `main`.
 - **Conventional Commit Subject**: Always prefix commit subjects with `<type>(<optional-scope>): <short imperative summary>` (≤ 72 chars).
   - Allowed types: `feat` (new feature), `fix` (bug fix), `docs` (docs/changelog only), `refactor` (code restructure without behavior change), `test` (tests only), `chore` (build/scripts/deps/config housekeeping).
-  - Optional scopes: `local`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`, `ci`.
+  - Optional scopes: `edge`, `verify`, `ack`, `config`, `escalate`, `heartbeat`, `infra`, `artifacts`, `scripts`, `docs`, `ci`.
   - Keep one logical concern per commit when practical so history stays easy to review and revert.
 - **Concise Commit Body**: For any non-trivial commit (more than a single-line typo fix), include a blank line followed by a short 1–2 sentence overview explaining *why* and *what* changed at a high level.
   - Do **not** list modified/added file names in the commit body (Git already tracks changed files automatically).
@@ -145,7 +139,7 @@ open-fall-guard/
 - **Changelog Maintenance (`CHANGELOG.md`)**:
   - Follows [Keep a Changelog](https://keepachangelog.com/) style. While pre-release, log notable changes under `## [Unreleased]` (`Added`, `Changed`, `Fixed`, `Removed`).
   - Update `CHANGELOG.md` in the same commit for any user-facing or collaborator-impacting `feat`, `fix`, config, or deployment change.
-  - Explicitly note collaborator actions when required (e.g., *(requires `sam build && sam deploy`)*, *(run `./scripts/sync_artifacts.sh <BucketName>`)*, or *(update `edge/python/.env`)*).
+  - Explicitly note collaborator actions when required (e.g., *(requires `sam build && sam deploy`)*, *(run `./scripts/sync_artifacts.sh <BucketName>`)*, or *(update `edge/.env`)*).
 
 ## 8. Completed Roadmap & Future Ideas
 Implemented milestones:
@@ -160,8 +154,7 @@ Implemented milestones:
 - [x] **Rich HTML email via SMTP with automatic AWS SNS fallback** (`artifacts/templates/emails/*.html`, inline CID snapshot embedding, built-in SMTP/Pushover/Twilio test buttons) & **stage-based `/admin/ai` UI** (Channel 1 Instant Alert vs. Channel 2 mutually exclusive 2-minute escalation).
 - [x] **Lightweight ONNX Runtime home box** (`yolov10n.onnx`, ~9 MB, `DwellTracker`, externalized `artifacts/rules/local_screening.json`, `--self-test`/`--test-image`/`--test-video`, slim multi-stage Python 3.12 Docker image).
 - [x] **Single-file browser CloudFormation template (`cloud/cloudformation.yaml`)** with pre-created upload-only `HomeDeviceUser`, streamlined 5-item Outputs, and built-in stack Delete cleanup (S3 + SSM + IAM credentials).
-- [x] **GitHub Actions CI & automated Release workflows** (`.github/workflows/ci.yml` & `.github/workflows/release.yml` publishing tag-pinned `openfallguard-cloudformation.yaml` to GitHub Releases and multi-arch `linux/amd64` + `linux/arm64` home-box images with bundled ONNX weights to GHCR) & user-first bilingual README / `CONTRIBUTING.md` split.
-- [x] **Spare Android phone edge app (`edge/android/`) & unified `edge/` layout**: Restructured on-premises edge clients under `edge/python/` (formerly `local/`) and `edge/android/` (native Kotlin + Jetpack Compose app using Media3 ExoPlayer RTSP with audio disabled and TCP→UDP fallback, `onnxruntime-android` `yolov10n.onnx`, motion-diff gate, battery thermal guard, EncryptedSharedPreferences, and native OkHttp AWS SigV4 3-frame burst + heartbeat upload — zero cloud changes).
+- [x] **GitHub Actions CI & automated Release workflows** (`.github/workflows/ci.yml` & `.github/workflows/release.yml` with path-filtered PR checks, `CI Gate`, tag-pinned `openfallguard-cloudformation.yaml` releases, and multi-arch `linux/amd64` + `linux/arm64` edge images with bundled ONNX weights to GHCR) & user-first bilingual README / `CONTRIBUTING.md` split.
 
 Potential future enhancements (To-Do):
 1. Update `README*.md` & `docs/cloudformation-deploy*.md` after `v0.1.0` ships to point directly to the GitHub Releases download link, GHCR `docker run` image, and add step-by-step screenshots.

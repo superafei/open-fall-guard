@@ -89,19 +89,15 @@ Within a few seconds, check for your Channel 1 alert (or verify the photo was de
 
 ---
 
-## 3. Developing & Testing the Edge Watchers (`edge/python/` & `edge/android/`)
+## 3. Developing & Testing the Edge Watcher (`edge/`)
 
 You do not need a hardware RTSP camera to develop or test edge screening:
 
-- **Offline video / photo test (`edge/python/`)**:
+- **Offline video / photo test (`edge/`)**:
   ```bash
-  cd edge/python
+  cd edge
   ./start.sh --test-video sample_fall.mp4
   ./start.sh --test-image test.jpg
-  ```
-- **Android edge unit tests & Debug APK (`edge/android/`)**:
-  ```bash
-  gradle -p edge/android :app:testDebugUnitTest :app:assembleDebug
   ```
   Add `--upload` to upload the 3-frame burst to S3 and trigger the full cloud pipeline, or `--save-dir /tmp/debug` to inspect annotated bounding boxes. You can also point `RTSP_URL=/path/to/sample_fall.mp4` to loop a video clip as a simulated camera.
 - **Using a Windows laptop webcam from Linux / WSL**: Run lightweight [MediaMTX](https://github.com/bluenviron/mediamtx) (`mediamtx.exe`) + `ffmpeg` on Windows to publish the webcam as a local RTSP stream (`rtsp://<windows-host-ip>:8554/cam`), or turn a spare phone into an RTSP camera on the same Wi-Fi.

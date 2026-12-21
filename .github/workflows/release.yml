@@ -99,7 +99,7 @@ jobs:
       - name: Build release image locally for Trivy security gate
         uses: docker/build-push-action@v6
         with:
-          context: ./edge/python
+          context: ./edge
           platforms: linux/amd64
           load: true
           build-args: PRELOAD_MODEL=true
@@ -176,7 +176,7 @@ jobs:
       - name: Build and push multi-arch Docker image (with ONNX model, SBOM & provenance)
         uses: docker/build-push-action@v6
         with:
-          context: ./edge/python
+          context: ./edge
           platforms: linux/amd64,linux/arm64
           push: true
           build-args: PRELOAD_MODEL=true

@@ -1,5 +1,0 @@
-<resources>
-    <string name="app_name">OpenFallGuard Edge</string>
-    <string name="notification_channel_name">OpenFallGuard Monitoring</string>
-    <string name="notification_channel_desc">Keeps RTSP camera fall screening active on this home phone.</string>
-</resources>

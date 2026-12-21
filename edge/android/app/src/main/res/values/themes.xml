@@ -1,5 +1,0 @@
-<resources>
-    <style name="Theme.OpenFallGuardEdge" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:statusBarColor">@android:color/transparent</item>
-    </style>
-</resources>
