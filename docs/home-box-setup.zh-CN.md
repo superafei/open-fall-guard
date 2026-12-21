@@ -39,7 +39,7 @@
 在小主机上下载配置模板并填好最上面 6 行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/python/.env.example -o .env
+curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/.env.example -o .env
 nano .env
 ```
 
@@ -98,7 +98,7 @@ docker run -d --name openfallguard-local --restart unless-stopped \
 如果不使用 Docker，克隆仓库后直接运行：
 
 ```bash
-cd edge/python
+cd edge
 cp .env.example .env
 # 编辑 .env 填入 6 行必填项
 ./start.sh

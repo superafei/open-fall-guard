@@ -8,8 +8,8 @@ venv/
 
 # Local secrets & environment
 .env
-edge/python/.env
-edge/python/debug_snapshots/
+edge/.env
+edge/debug_snapshots/
 *.pem
 *.key
 
@@ -33,13 +33,3 @@ artifacts/reference_images/*
 Thumbs.db
 .vscode/
 .idea/
-
-# Android build outputs, local SDK config & signing keys
-edge/android/.gradle/
-edge/android/build/
-edge/android/app/build/
-edge/android/local.properties
-*.apk
-*.aab
-*.jks
-*.keystore

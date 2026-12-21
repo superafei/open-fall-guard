@@ -13,7 +13,7 @@ A self-hosted, privacy-first **senior fall-detection & escalating alert system**
 ```text
 RTSP Camera (LAN-only, internet blocked at router)
   │
-  ▼  edge/ (edge/python/ Docker or native Python, OR edge/android/ spare phone — ONNX yolov10n ~9 MB)
+  ▼  edge/ (Python 3.12 + ONNX Runtime yolov10n ~9 MB, Docker or native)
 Edge Device ──[optional 15m ping]──► API Gateway ──► HeartbeatFunction (EventBridge 15m offline / Sun weekly digest)
   │
   │  3-frame burst (1.5s apart): *_1.jpeg, *_2.jpeg, then *_3.jpg (triggers S3 once)
@@ -41,9 +41,7 @@ ConfigFunction (/admin/ai) ──► AWS SSM Parameter Store (Standard SecureStr
 
 ```text
 open-fall-guard/
-├── edge/
-│   ├── python/                   # Edge watcher for Linux / macOS / WSL / Docker (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat)
-│   └── android/                  # Edge watcher app for spare Android phones (Kotlin + Compose, Media3 RTSP, ONNX Runtime, S3 SigV4)
+├── edge/                         # Edge watcher for Linux / macOS / WSL / Docker (ONNX YOLOv10n, RTSP, 3-frame burst, heartbeat, Dockerfile, start.sh)
 ├── cloud/
 │   ├── template.yaml             # Canonical AWS SAM template
 │   ├── cloudformation.yaml       # Auto-generated single-file CloudFormation release template (do not edit by hand)
@@ -79,7 +77,7 @@ python3 -m unittest discover -s tests -v
 
 - **Test edge screening without a camera**:
   ```bash
-  cd edge/python
+  cd edge
   ./start.sh --test-video sample_fall.mp4   # add --upload to trigger cloud, or --save-dir /tmp/debug
   ```
 - **Deploy cloud via AWS SAM CLI**:
@@ -100,9 +98,9 @@ If you just want to run the latest release without cloning or installing SAM CLI
 
 1. **Cloud**: Download [`openfallguard-cloudformation.yaml`](https://github.com/superafei/open-fall-guard/releases/latest/download/openfallguard-cloudformation.yaml), upload it in **AWS CloudFormation → Create stack** (`AlertEmail` + `AdminPassword`), confirm the AWS SNS subscription email, and create the home-box upload credential from the `Step3` output link.
 2. **Settings**: Open `AdminAiConfigUrl` from CloudFormation **Outputs** to configure your AI provider (OpenAI-compatible or Bedrock), Channel 1 (SMTP HTML Email / SNS / Telegram), Channel 2 (Twilio Voice / AWS Voice / Pushover Emergency), and run the built-in test buttons.
-3. **Edge Device** *(Docker/Python in `edge/python/`, or a [spare Android phone](docs/android-edge-setup.md) in `edge/android/`)*: Run the multi-arch GHCR image (`linux/amd64` & `linux/arm64`, ONNX model bundled):
+3. **Edge Device**: Run the multi-arch GHCR image (`linux/amd64` & `linux/arm64`, ONNX model bundled):
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/python/.env.example -o .env
+   curl -fsSL https://raw.githubusercontent.com/superafei/open-fall-guard/main/edge/.env.example -o .env
    # Edit .env with your 6 required values
    docker run -d --name openfallguard-edge --restart unless-stopped \
      --log-opt max-size=10m --log-opt max-file=3 --env-file .env \
